@@ -38,8 +38,8 @@ runner = CliRunner(
 )
 
 UID = "01k6x2v9q8m3n4p5r6s7t8v9w0"
-INGRESS = f"https://prod1.datalayer.run/jupyter/server/pool-ai-agents/{UID}"
-BASE = f"https://prod1.datalayer.run/agent-runtimes/pool-ai-agents/{UID}"
+INGRESS = f"https://core1.datalayer.run/jupyter/server/pool-ai-agents/{UID}"
+BASE = f"https://core1.datalayer.run/agent-runtimes/pool-ai-agents/{UID}"
 ADDRESS = f"{BASE}/api/v1/a2a/agents/accounting/"
 NAME = "agent-teams-demo-sales-and-accounting-accounting"
 
