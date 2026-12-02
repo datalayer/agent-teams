@@ -46,6 +46,7 @@ manifest = PluginManifest(
         "follow, steer, pause, resume, cancel or terminate its run."
     ),
     author="Datalayer",
+    emoji="👥",
     tags=["cli", "agents", "teams", "orchestration"],
 )
 
