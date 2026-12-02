@@ -49,8 +49,10 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from reactor.cli import Typer
 
-app = typer.Typer(
+# The reactor's Typer: its commands and options list alphabetically, at every level.
+app = Typer(
     name="agent-teams",
     help=(
         "Agent teams: the catalogued teams run on Datalayer — list, show, start one, "
