@@ -44,7 +44,7 @@ keeps (``GET /api/ai-agents/v1/agents/sessions?state=ended``, read whole at
 - ``end <execution>``: the run ended and its seats' sessions with it.
 
 ``--local`` reads and writes a self-hosted server's stores (the files of
-``agent_teams.sessions``) instead of Datalayer's sessions, for ``list``,
+``agent_teams.sessions``) instead of Datalayer's sessions, for ``ls``,
 ``show``, ``resume``, ``swap``, ``clone`` and ``end``. Every refusal is a
 sentence that says what to do instead; nothing falls back to a default.
 """
@@ -161,7 +161,7 @@ def _catalogue_team(team_id: str) -> Any:
     team = teams.get_team_spec(team_id)
     if team is None:
         raise OrchestrationCommandError(
-            f"No team '{team_id}' is catalogued: `agent-teams list` lists them."
+            f"No team '{team_id}' is catalogued: `agent-teams ls` lists them."
         )
     return team
 
@@ -501,7 +501,7 @@ def local_team_session(record: LocalRecord, execution_id: str) -> dict[str, Any]
     if kept is None:
         raise OrchestrationCommandError(
             f"There is no team session {execution_id} in the local store: "
-            "`agent-teams sessions list --local` lists them."
+            "`agent-teams sessions ls --local` lists them."
         )
     return kept
 
@@ -553,7 +553,7 @@ def _session(local: bool, execution_id: str, account: str | None) -> tuple[dict[
     if local:
         raise OrchestrationCommandError(
             f"There is no team session {execution_id} in the local store: "
-            "`agent-teams sessions list --local` lists them."
+            "`agent-teams sessions ls --local` lists them."
         )
     the_client = record.client
     root, tree = _run(the_client, execution_id, account)
@@ -622,7 +622,7 @@ sessions_app = typer.Typer(
 )
 
 
-@sessions_app.command("list")
+@sessions_app.command("ls")
 @orchestration_command
 def list_sessions(
     team_id: Optional[str] = typer.Option(None, "--team", help="Only this team's sessions."),
@@ -681,7 +681,7 @@ def list_sessions(
 @orchestration_command
 def show(
     execution_id: str = typer.Argument(
-        ..., help="The run: its root execution, as `agent-teams sessions list` lists it."
+        ..., help="The run: its root execution, as `agent-teams sessions ls` lists it."
     ),
     local: bool = local_option(),
     account: Optional[str] = account_option(),

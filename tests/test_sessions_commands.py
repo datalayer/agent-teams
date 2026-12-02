@@ -10,7 +10,7 @@ uid its execution's attempt carries — the coder's open or paused on runtime
 `rt-1` (the Operator's, through Runtimes), the reviewer's ended (the
 conversation ai-agents keeps) unless its seat runs; the run's state mapped
 from the execution's, any other word refused; one test per verb and one per
-refusal sentence; `sessions list --team coding-agents` shows the run. A clone
+refusal sentence; `sessions ls --team coding-agents` shows the run. A clone
 forks a live seat session on its runtime and imports an ended one's kept
 conversation onto its agent there.
 """
@@ -318,11 +318,11 @@ def test_a_run_with_two_seats_is_described_in_both_shapes(world: World) -> None:
 
 
 def test_the_list_shows_the_drills_run_by_team(world: World) -> None:
-    listed = json.loads(plain(invoke("list", "--team", TEAM, "--all", "-o", "json").stdout))["sessions"]
+    listed = json.loads(plain(invoke("ls", "--team", TEAM, "--all", "-o", "json").stdout))["sessions"]
     assert [one["execution_id"] for one in listed] == [ROOT]
     assert listed[0]["seats"][0]["session_uid"] == "sess-coder"
-    assert json.loads(plain(invoke("list", "--team", TEAM, "-o", "json").stdout))["sessions"] == []  # ended, without --all
-    text = plain(invoke("list", "--all").stdout)
+    assert json.loads(plain(invoke("ls", "--team", TEAM, "-o", "json").stdout))["sessions"] == []  # ended, without --all
+    text = plain(invoke("ls", "--all").stdout)
     assert ROOT in text and "coder: sess-coder paused shield-mvp-claude-code 2 turns" in text
 
 
@@ -551,7 +551,7 @@ def test_the_local_verbs_read_a_self_hosted_servers_files(world: World) -> None:
     store, teams = FileSessionStore(), TeamSessionStore()
     store.append("local-coder", _entries("local-coder", 2), app_uid=f"team:{TEAM}", opened_by="me")
     teams.put({"execution_id": "run-local-1", "team": {"id": TEAM, "version": "0.0.1"}, "owner": {"uid": "me"}, "state": "open", "title": "", "seats": [{"id": "coder", "session_uid": "local-coder", "agent": "a", "harness": "claude-code"}], "lineage": {"forked_from": None, "imported_from": None}, "started_at": NOW})
-    listed = json.loads(plain(invoke("list", "--local", "-o", "json").stdout))["sessions"]
+    listed = json.loads(plain(invoke("ls", "--local", "-o", "json").stdout))["sessions"]
     assert [one["execution_id"] for one in listed] == ["run-local-1"] and listed[0]["seats"][0]["turns"] == 2
     cloned = json.loads(plain(invoke("clone", "run-local-1", "--local", "-o", "json").stdout))
     assert cloned["state"] == "paused" and cloned["seats"][0]["cloned_from"] == {"uid": "local-coder", "at_turn": 2}

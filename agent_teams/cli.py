@@ -12,7 +12,7 @@ CLI: ``datalayer agent-teams …`` wherever both are installed.
 Teams on Datalayer — the catalogued teams, run on the orchestration control
 plane (``agent_teams.platform_cli``, needs ``agent-teams[datalayer]``)::
 
-    agent-teams list
+    agent-teams ls
     agent-teams show notebook-benchmark
     agent-teams start notebook-benchmark --goal "Profile customers.csv" --watch
     agent-teams runs notebook-benchmark --active
@@ -31,7 +31,7 @@ A self-hosted agent-teams server, and the teams it holds::
 
     agent-teams serve --port 8765
     agent-teams local create team.yaml
-    agent-teams local list
+    agent-teams local ls
     agent-teams local status <team-id>
     agent-teams local assign <team-id> "Analyse quarterly data"
     agent-teams local start | stop | pause | resume | delete <team-id>
@@ -149,7 +149,7 @@ def create_team(
     typer.echo(f"Team created: {resp.json().get('id', 'unknown')}")
 
 
-@local_app.command("list")
+@local_app.command("ls")
 def list_teams(
     server: str = typer.Option("localhost:8765", help="Server address"),
 ) -> None:

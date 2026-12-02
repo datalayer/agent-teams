@@ -40,7 +40,7 @@ The library runs a team on its own: `TeamManager`, the local orchestrators
 and the file stores need no platform. Two extras turn the platform on:
 
 - `pip install "agent-teams[datalayer]"` — the `datalayer agent-teams …`
-  group of the Datalayer CLI (`list|start|runs|status|steer|sessions …`),
+  group of the Datalayer CLI (`ls|start|runs|status|steer|sessions …`),
   which talks to the control plane as you sign in (`datalayer signin`, or
   `DATALAYER_API_KEY`); `agent-teams sessions …` reads the seats' sessions
   on Datalayer when `DATALAYER_AI_AGENTS_URL` or `DATALAYER_API_KEY` is set

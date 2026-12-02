@@ -40,14 +40,14 @@ Every verb but `export` and `import` takes `--local` to act on a self-hosted
 server's files instead of Datalayer's sessions; every verb takes `--account`
 to act in an organization, and `-o json` for a machine-readable answer.
 
-## `agent-teams sessions list`
+## `agent-teams sessions ls`
 
 The caller's team sessions: each run, its state, its seats with their
 sessions. The runs that are not over, unless `--all`; one team's with
 `--team`.
 
 ```text
-$ agent-teams sessions list --team coding-agents --all
+$ agent-teams sessions ls --team coding-agents --all
                                                         2 team sessions
 ┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┓
 ┃ Execution            ┃ Team          ┃ State  ┃ Seats                                                                              ┃ Started             ┃

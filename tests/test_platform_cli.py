@@ -222,7 +222,7 @@ requires_catalogue = pytest.mark.skipif(
 @requires_catalogue
 class TestTheCatalogue:
     def test_lists_every_catalogued_team(self) -> None:
-        listed = json.loads(plain(invoke("list", "-o", "json").stdout))["teams"]
+        listed = json.loads(plain(invoke("ls", "-o", "json").stdout))["teams"]
         assert "notebook-benchmark" in {team["id"] for team in listed}
         benchmark = next(team for team in listed if team["id"] == "notebook-benchmark")
         assert (benchmark["mode"], benchmark["seats"]) == ("sequential", 3)
@@ -237,7 +237,7 @@ class TestTheCatalogue:
     def test_a_team_nobody_catalogued_is_refused_with_the_way_to_find_one(self) -> None:
         refused = invoke("show", "no-such-team")
         assert refused.exit_code != 0
-        assert "agent-teams list" in plain(refused.output)
+        assert "agent-teams ls" in plain(refused.output)
 
 
 class TestARun:
