@@ -11,27 +11,50 @@ agent-teams sessions clone <run> [--title "…"] [--seat <id> --at <turn>]
 ```
 
 A new team session, `paused`, whose seats are clones of the run's seats'
-sessions: each seat's session copied under a new uid through the record
-(`cloned` written on both; with `--local`, copied in the file store), whole —
-or, for the one seat named with `--seat`, up to the turn `--at` names. No
-workspace is forked: a clone copies the conversations only. An ended run
-clones like any other: it is the way to go on from one.
+sessions, whole — or, for the one seat named with `--seat`, up to the turn
+`--at` names. No workspace is forked: a clone copies the conversations only.
+An ended run clones like any other: it is the way to go on from one.
+
+On Datalayer a seat's session is a session of the seat's agent on a runtime,
+addressed `<AGENT_ULID>:<SESSION_ULID>`, and each seat is cloned where its
+agent runs:
+
+- **An open or paused seat session** is forked on the runtime that holds it
+  (`POST {runtime}/api/v1/agents/{agent_uid}/sessions/{session_uid}/fork`,
+  with the title and, for the cut seat, how many messages its first turns
+  are): a new open session of the same agent, the source going on as it was.
+- **An ended seat session** has no runtime holding it: its conversation, as
+  ai-agents keeps it (`GET /api/ai-agents/v1/agents/sessions/{address}/conversation`),
+  is imported onto the same agent on the runtime that held it, under a new
+  session ULID (`PUT {runtime}/api/v1/agents/{agent_uid}/sessions/{new}/conversation`).
+
+The seats' sessions are read by the uids the run carries: an open or paused
+one from Runtimes (`GET /api/runtimes/v1/sessions/{uid}`, which answers its
+address, its agent and its runtime), an ended one from ai-agents' list of your
+ended sessions. With `--local`, each seat's session is copied in the file
+store under a new uid, `cloned` written on both.
 
 ```text
 $ agent-teams sessions clone exec_8f1c… --title "Before the review"
-Cloned exec_8f1c… as team-session-3c2a… (paused): coder → 7d2c…, reviewer → a41e…. Resume it: agent-teams sessions resume team-session-3c2a…
+Cloned exec_8f1c… as team-session-3c2a… (paused): coder → 01JF…, reviewer → 01JG…. Resume it: agent-teams sessions resume team-session-3c2a…
 ```
 
 The clone is kept as a team session file (the control plane cannot hold a run
 that has no execution yet), listed and shown by `sessions list` and `sessions
-show` with its lineage — *cloned from exec_8f1c…* — and each seat's session
-with `forked_from: {uid, at_turn}`.
+show` with its lineage — *cloned from exec_8f1c…* — and each seat with its new
+session's address and `cloned_from: {uid, address, at_turn, how}`, `how` being
+`forked` or `imported`. Resuming it opens a run whose seats go on from those
+sessions (see [Resume and end](./resume-and-end)).
 
 Refused in a sentence:
 
-- a turn the seat does not have (422) — *Seat coder's session has 2 turns;
-  there is no turn 7 to clone it at.*
+- a turn the seat does not have — *Seat coder's session has 2 turns; there
+  is no turn 7 to clone it at.*
 - `--seat` without `--at`, or the reverse — *`--seat` and `--at` go together:
   the seat, and the turn its session is cut at.*
 - a seat that kept no session — *Seat reviewer kept no session: there is
   nothing to cut at turn 3.*
+- a seat whose runtime is not running — *Seat coder's session 01JA…:01JB… is
+  on runtime rt-1, which is not running: resume the runtime, then clone
+  again.* For an ended seat session, the runtime that held its agent: its
+  conversation is kept, but there is no agent to import it onto.

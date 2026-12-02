@@ -144,8 +144,8 @@ class Client:
             acknowledgements=[],
         )
 
-    #: Where the record is (MH-22): no seat kept a session in these runs.
-    urls = SimpleNamespace(ai_agents_url="https://ai-agents.test")
+    #: Where the seats' sessions are read (MH-22): no seat kept a session in these runs.
+    urls = SimpleNamespace(ai_agents_url="https://ai-agents.test", runtimes_url="https://runtimes.test")
 
     def pause_execution(self, command: Any, *, account_uid: str | None = None) -> Any:
         RECORDED["paused"] = command

@@ -371,9 +371,9 @@ def status(
     # the session API by the uid the seat's execution carries (MH-P05).
     session: dict[str, Any] | None = None
     if team_of(root) and root.depth == 0:
-        from agent_teams.sessions_commands import PlatformRecord, platform_team_session
+        from agent_teams.sessions_commands import PlatformSessions, platform_team_session
 
-        session = platform_team_session(the_client, root, tree, PlatformRecord(the_client, account), account)
+        session = platform_team_session(the_client, root, tree, PlatformSessions(the_client, account), account)
         by_seat = {seat["id"]: seat for seat in session["seats"]}
         for row in rows:
             seat_id = row["executionId"] and next(
