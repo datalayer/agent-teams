@@ -116,6 +116,7 @@ def plugin(
                 "A team run's points — teams.member.runner, teams.session.orchestration — "
                 "and what agent-teams contributes to each."
             ),
+            emoji="🏃",
             tags=["agent-teams", "sessions"],
             contribution_points=[point.id for point in POINTS],
         ),
@@ -135,6 +136,7 @@ def extension(*, model: RunFactory | None = None, harness: Any | None = None) ->
                 "coordinates its seats and owns their sessions, per execution mode."
             ),
             octicon="people",
+            emoji="👥",
         ),
         plugins=[plugin(model=model, harness=harness)],
     )
