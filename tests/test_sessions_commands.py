@@ -223,7 +223,7 @@ class World:
             address = path[len("/agents/sessions/"):-len("/conversation")]
             if not any(one["address"] == address for one in self.ended.values()):
                 return Response(404, {"detail": f"No conversation of yours is kept at {address}."})
-            return Response(200, {"success": True, "conversation": {"address": address, "state": "ended", "conversation": self.conversations[address]}})
+            return Response(200, {"success": True, **dict(self.conversations[address]), "address": address, "state": "ended", "kind": "ended"})
         return Response(404, {"detail": f"No route {method} {path}"})
 
     def _runtimes(self, path: str, method: str) -> Response:

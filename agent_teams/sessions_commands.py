@@ -86,6 +86,9 @@ from .sessions import (
     new_uid,
 )
 
+#: The keys of a conversation export, as a runtime answers and imports it.
+EXPORT_KEYS = ("address", "agent_uid", "session_uid", "details", "revision", "messages", "usage")
+
 #: The session's state a run's execution state maps to (MH-22); any other word is refused.
 EXECUTION_TO_SESSION: Mapping[str, str] = {
     "created": "open",
@@ -313,7 +316,8 @@ class PlatformSessions:
         status, answered = _asked(self.client, "GET", f"{self.ai_agents}{KEPT_SESSIONS}/{address}/conversation")
         if status >= 300:
             raise _refusal(status, answered, f"Session {address}'s kept conversation could not be read")
-        return dict(((answered or {}).get("conversation") or {}).get("conversation") or {})
+        # The export itself (what a runtime imports again), without what ai-agents keeps beside it (kind, state, title...).
+        return {key: value for key, value in dict(answered or {}).items() if key in EXPORT_KEYS}
 
     def conversation(self, row: Mapping[str, Any]) -> dict[str, Any]:
         """A seat session's export: from its runtime while one runs it, else as ai-agents keeps it."""
