@@ -496,7 +496,7 @@ class TestTheCloud:
         monkeypatch.setattr(demo, "_launch", lambda: self.launch(make_client))
         result = invoke("deploy", "--dry-run")
         assert result.exit_code == 1
-        assert "Not signed in to Datalayer: run `datalayer login`" in plain(result.output)
+        assert "Not signed in to Datalayer: run `datalayer signin`" in plain(result.output)
 
     def test_credentials_iam_does_not_know_are_refused(
         self, monkeypatch: pytest.MonkeyPatch

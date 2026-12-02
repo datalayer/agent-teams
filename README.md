@@ -41,7 +41,7 @@ and the file stores need no platform. Two extras turn the platform on:
 
 - `pip install "agent-teams[datalayer]"` — the `datalayer agent-teams …`
   group of the Datalayer CLI (`list|start|runs|status|steer|sessions …`),
-  which talks to the control plane with your login (`datalayer login`, or
+  which talks to the control plane as you sign in (`datalayer signin`, or
   `DATALAYER_API_KEY`); `agent-teams sessions …` reads the seats' sessions
   on Datalayer when `DATALAYER_AI_AGENTS_URL` or `DATALAYER_API_KEY` is set
   (open and paused ones through Runtimes, ended ones' kept conversations

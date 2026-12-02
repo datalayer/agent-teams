@@ -45,7 +45,7 @@ A run of a team is one root execution on the orchestration control plane: the
 supervisor answers it, and each seat the team schedules is a child execution
 under it. These commands name a team by its id and a run by its root
 execution, and act on the whole tree through the same implementation as
-`datalayer executions`. They sign in as the Datalayer CLI does.
+`datalayer agent-works`. They sign in as the Datalayer CLI does.
 
 | Command | What it does |
 |---------|--------------|
@@ -90,7 +90,7 @@ pip install "agent-teams[demo]"
 
 The `demo` extra brings agent-runtimes and agentspecs: the team and
 application specs, and the client that reserves the runtime. You are the
-person the `datalayer` CLI signs in as: `datalayer login`, or
+person the `datalayer` CLI signs in as: `datalayer signin`, or
 `DATALAYER_API_KEY`.
 
 | Command | What it does |
