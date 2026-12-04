@@ -69,7 +69,7 @@ BOOTSTRAP_AGENT_SPEC_ID = "example-simple"
 #: The agent a runtime holds, which the application is configured on.
 RUNTIME_AGENT = "default"
 
-NOT_SIGNED_IN = "Not signed in to Datalayer: run `datalayer login`, or set DATALAYER_API_KEY."
+NOT_SIGNED_IN = "Not signed in to Datalayer: run `datalayer signin`, or set DATALAYER_API_KEY."
 NEEDS_DEMO_EXTRA = (
     "The demo team needs agent-runtimes and agentspecs: `pip install 'agent-teams[demo]'`."
 )
@@ -245,7 +245,7 @@ class Cloud:
         except Exception as error:
             raise OrchestrationCommandError(
                 f"Datalayer did not say who these credentials are ({error}): "
-                "run `datalayer login` again, or check DATALAYER_API_KEY."
+                "run `datalayer signin` again, or check DATALAYER_API_KEY."
             ) from None
         return str(profile.handle_s)
 

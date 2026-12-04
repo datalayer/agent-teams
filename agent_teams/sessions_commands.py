@@ -9,32 +9,44 @@ runs it under, its id the session's — that owns one session per seat, kept
 across the run's tasks. The verbs are ``agent sessions …``'s, at the team's
 level, one API shape at both levels: a team session row is the run (its
 execution id, team, owner, state, lineage) plus its seats, each with its
-session as the record lists it (uid, state, agent, harness, turns).
+session (uid, address, state, agent, turns).
+
+On Datalayer a seat's session is a session of the seat's agent on a runtime,
+addressed ``<AGENT_ULID>:<SESSION_ULID>``: an open or paused one is the
+Operator's, read through Runtimes (``GET /api/runtimes/v1/sessions/{uid}``,
+its address, agent and runtime); an ended one is the conversation ai-agents
+keeps (``GET /api/ai-agents/v1/agents/sessions?state=ended``, read whole at
+``…/sessions/{address}/conversation``).
 
 - ``list [--team] [--all]``, ``show <execution>``: the caller's team sessions,
   the run's state mapped from the execution's (``created``, ``assigned``,
   ``running``, ``waiting``, ``retrying`` → ``open``; ``paused`` → ``paused``;
   ``completed``, ``failed``, ``cancelled``, ``terminated`` → ``ended``; any
-  other word refused), the seats' sessions read from the session API by the
-  uids the run carries (each seat's child execution's attempt, MH-P05) — the
-  control plane keeps no copy;
+  other word refused), the seats' sessions read by the uids the run carries
+  (each seat's child execution's attempt, MH-P05) — the control plane keeps
+  no copy;
 - ``resume <execution>``: the run goes on (``executions.resume``) and each
   seat's session with it; an ended run is not resumed — clone it to go on;
 - ``swap <execution> --seat <id> --agent <spec>``: the seat's session swapped
   and the supervisor steered with the sentence; refused while the seat's turn
   runs (409), for a seat whose session is not the run's (422);
 - ``clone <execution> [--title] [--seat <id> --at <turn>]``: a new team session,
-  ``paused``, each seat's session cloned (the record's copy, MH-P02), no
-  workspace forked;
-- ``export <execution> [-o file]``: the team line, then each seat's session
-  (``datalayer-session/1``), refused naming the seats that kept no session;
-- ``import <file>``: the inverse, a new team session ``paused`` whose seats
-  are the file's sessions imported as new ones, the importer their author;
+  ``paused``, each seat's session forked on the runtime that holds it
+  (``POST {runtime}/api/v1/agents/{agent}/sessions/{session}/fork``); an
+  ended seat session's kept conversation imported onto its agent under a new
+  uid (``PUT …/sessions/{new}/conversation``); no workspace forked;
+- ``export <execution> [--out file]``: the team, then each seat's
+  conversation as its runtime exports it, refused naming the seats that kept
+  no session;
+- ``import <file> --runtime <uid>``: the inverse, a new team session ``paused``
+  whose seats are the file's conversations imported onto the runtime's agents
+  as new sessions;
 - ``end <execution>``: the run ended and its seats' sessions with it.
 
 ``--local`` reads and writes a self-hosted server's stores (the files of
-``agent_teams.sessions``) instead of the platform's record. Every refusal is
-a sentence that says what to do instead; nothing falls back to a default.
+``agent_teams.sessions``) instead of Datalayer's sessions, for ``ls``,
+``show``, ``resume``, ``swap``, ``clone`` and ``end``. Every refusal is a
+sentence that says what to do instead; nothing falls back to a default.
 """
 
 from __future__ import annotations
@@ -71,9 +83,11 @@ from .sessions import (
     SessionRefused,
     TeamSessionStore,
     check_state,
-    entries_up_to_turn,
     new_uid,
 )
+
+#: The keys of a conversation export, as a runtime answers and imports it.
+EXPORT_KEYS = ("address", "agent_uid", "session_uid", "details", "revision", "messages", "usage")
 
 #: The session's state a run's execution state maps to (MH-22); any other word is refused.
 EXECUTION_TO_SESSION: Mapping[str, str] = {
@@ -89,14 +103,22 @@ EXECUTION_TO_SESSION: Mapping[str, str] = {
     "terminated": "ended",
 }
 
-#: The ai-agents routes the verbs read and write the record through.
-APPS = "/api/ai-agents/v1/apps"
+#: Runtimes' routes: the Operator's open and paused sessions, and the runtimes.
+RUNTIMES_SESSIONS = "/api/runtimes/v1/sessions"
+RUNTIMES = "/api/runtimes/v1/runtimes"
+
+#: ai-agents' routes of the sessions no runtime holds: the ended ones' kept conversations.
+KEPT_SESSIONS = "/api/ai-agents/v1/agents/sessions"
+
+#: A runtime's routes of its agents and their sessions.
+AGENT_ROUTES = "/api/v1/agents"
+RUNTIME_AGENTS = "/api/v1/runtime-agents"
 
 #: The control plane's routes the verbs open a run from a team session and swap a seat through.
 ORCHESTRATION = "/api/ai-agents/v1/orchestration"
 
-#: The file format a team session travels as.
-FORMAT = "datalayer-session/1"
+#: The file format a team session travels as: the team, then each seat's conversation.
+FORMAT = "agent-teams-session/1"
 
 #: Replaced by the key derived from the command before it is sent.
 _PENDING_KEY = "pending"
@@ -139,21 +161,9 @@ def _catalogue_team(team_id: str) -> Any:
     team = teams.get_team_spec(team_id)
     if team is None:
         raise OrchestrationCommandError(
-            f"No team '{team_id}' is catalogued: `agent-teams list` lists them."
+            f"No team '{team_id}' is catalogued: `agent-teams ls` lists them."
         )
     return team
-
-
-def _format() -> Any:
-    """The ``datalayer-session/1`` exporter and importer, which agent-runtimes ships."""
-    try:
-        from agent_runtimes.apps.session_files import DATALAYER_SESSION_FORMAT
-    except ImportError as error:
-        raise OrchestrationCommandError(
-            "A session file is written and read by agent-runtimes' datalayer-session/1 format: "
-            "`pip install agent-runtimes` to export or import a team session."
-        ) from error
-    return DATALAYER_SESSION_FORMAT
 
 
 # ---------------------------------------------------------------------------
@@ -161,62 +171,195 @@ def _format() -> Any:
 # ---------------------------------------------------------------------------
 
 
-class PlatformRecord:
-    """The seats' sessions as ai-agents keeps them, read and written as the person."""
+def _asked(the_client: Any, method: str, url: str, body: Any = None) -> tuple[int, Any]:
+    """``(status, answer)`` of one call as the person: a refusal answered, not raised."""
+    try:
+        response = the_client._fetch(url, method=method, json=body)
+    except Exception as error:  # a refusal carries its response; anything else is said
+        response = getattr(error.__cause__, "response", None) or getattr(error, "response", None)
+        if response is None:
+            raise OrchestrationCommandError(str(error)) from error
+    status = int(getattr(response, "status_code", 200) or 200)
+    try:
+        answered = response.json()
+    except ValueError:
+        answered = {"detail": str(getattr(response, "text", "") or "")}
+    return status, answered
+
+
+def _refusal(status: int, answered: Any, what: str) -> OrchestrationCommandError:
+    detail = answered.get("detail") if isinstance(answered, Mapping) else answered
+    if isinstance(detail, Mapping):
+        detail = detail.get("message") or detail
+    return OrchestrationCommandError(f"{what} ({status}): {str(detail)[:400]}")
+
+
+def live_row(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """An open or paused session as the Operator answers it, in a seat's terms."""
+    runs = answer.get("runs") or {}
+    placement = answer.get("placement") or {}
+    return {
+        "uid": str(answer.get("session_uid") or ""),
+        "address": str(answer.get("address") or ""),
+        "agent_uid": str(answer.get("agent_uid") or ""),
+        "runtime_uid": str(answer.get("runtime_uid") or placement.get("runtimeUid") or ""),
+        "state": str(answer.get("state") or "open"),
+        "agent": str(runs.get("agentSpecId") or ""),
+        "harness": None,
+        "turns": int(answer.get("turns") or 0),
+        "title": str(answer.get("title") or ""),
+        "opened_by": str(answer.get("opened_by") or ""),
+    }
+
+
+def ended_row(listed: Mapping[str, Any]) -> dict[str, Any]:
+    """An ended session as ai-agents lists its kept conversation, in a seat's terms."""
+    return {
+        "uid": str(listed.get("session_uid") or listed.get("uid") or ""),
+        "address": str(listed.get("address") or ""),
+        "agent_uid": str(listed.get("agent_uid") or ""),
+        "runtime_uid": str(listed.get("runtime_uid") or ""),
+        "state": "ended",
+        "agent": str(listed.get("agent_spec_id") or listed.get("agent") or ""),
+        "harness": None,
+        "turns": int(listed.get("turns") or 0),
+        "title": str(listed.get("title") or ""),
+        "opened_by": "",
+    }
+
+
+def is_user_prompt(message: Mapping[str, Any]) -> bool:
+    """Whether a message of an export (Pydantic AI's JSON) is a request the person asked."""
+    return message.get("kind") == "request" and any(
+        isinstance(part, Mapping) and part.get("part_kind") == "user-prompt"
+        for part in message.get("parts") or []
+    )
+
+
+def turns_of(messages: Sequence[Mapping[str, Any]]) -> int:
+    """How many turns an export's messages hold: one per request the person asked."""
+    return sum(1 for message in messages if is_user_prompt(message))
+
+
+def messages_up_to_turn(messages: Sequence[Mapping[str, Any]], turn: int) -> int | None:
+    """How many of an export's messages its first ``turn`` turns are, or ``None`` when it has fewer."""
+    seen = 0
+    for index, message in enumerate(messages):
+        if is_user_prompt(message):
+            seen += 1
+            if seen == turn + 1:
+                return index
+    return len(messages) if seen >= turn else None
+
+
+class PlatformSessions:
+    """The seats' sessions on Datalayer, read and changed as the person: an
+    open or paused one as the Operator keeps it (through Runtimes), an ended
+    one as ai-agents keeps its conversation; a fork or an import made on the
+    runtime that holds the agent."""
 
     def __init__(self, the_client: Any, account: str | None) -> None:
         self.client = the_client
         self.account = account
-        self.base = f"{str(self.client.urls.ai_agents_url).rstrip('/')}{APPS}"
+        self.ai_agents = str(the_client.urls.ai_agents_url).rstrip("/")
+        self.runtimes = str(the_client.urls.runtimes_url).rstrip("/")
+        self._ended: dict[str, dict[str, Any]] | None = None
 
-    def _answer(self, response: Any, what: str) -> dict[str, Any]:
-        status = int(getattr(response, "status_code", 200) or 200)
+    def session(self, uid: str) -> dict[str, Any] | None:
+        """The seat's session by its uid: open or paused, else ended; ``None`` when neither says it."""
+        status, answered = _asked(self.client, "GET", f"{self.runtimes}{RUNTIMES_SESSIONS}/{uid}")
+        if status == 404:
+            return self._ended_session(uid)
         if status >= 300:
-            try:
-                detail = response.json().get("detail") or response.text
-            except Exception:
-                detail = getattr(response, "text", "")
-            raise OrchestrationCommandError(f"{what} ({status}): {str(detail)[:400]}")
-        return dict(response.json() or {})
+            raise _refusal(status, answered, f"Session {uid} could not be read")
+        return live_row(answered.get("session") or {})
 
-    def session(self, uid: str, up_to_turn: int | None = None) -> dict[str, Any]:
-        """``{session: row, entries}`` of one session the person opened."""
-        query = f"?up_to_turn={up_to_turn}" if up_to_turn else ""
-        return self._answer(
-            call(
-                lambda: self.client._fetch(
-                    f"{self.base}/records/sessions/{uid}{query}", method="GET"
-                )
-            ),
-            f"Session {uid} could not be read",
+    def _ended_session(self, uid: str) -> dict[str, Any] | None:
+        if self._ended is None:
+            me = str(call(lambda: self.client.get_profile()).uid)
+            status, answered = _asked(
+                self.client,
+                "GET",
+                f"{self.ai_agents}{KEPT_SESSIONS}?state=ended&opened_by={me}&limit=200",
+            )
+            if status >= 300:
+                raise _refusal(status, answered, "Your ended sessions could not be read")
+            self._ended = {}
+            for listed in answered.get("sessions") or []:
+                row = ended_row(listed)
+                self._ended[row["uid"].upper()] = row
+        return self._ended.get(str(uid).upper())
+
+    def base(self, runtime_uid: str) -> str:
+        """The address of a running runtime's agent-runtimes, or ``""`` when it is not running."""
+        if not runtime_uid:
+            return ""
+        status, answered = _asked(self.client, "GET", f"{self.runtimes}{RUNTIMES}/{runtime_uid}")
+        ingress = str(((answered or {}).get("runtime") or {}).get("ingress") or "") if status < 300 else ""
+        if not ingress:
+            return ""
+        from agent_runtimes.client.agent_client import build_agent_runtimes_base_url
+
+        return str(build_agent_runtimes_base_url(ingress)).rstrip("/")
+
+    def live_conversation(self, base: str, agent_uid: str, session_uid: str) -> dict[str, Any]:
+        """A session's export, from the runtime that holds it."""
+        status, answered = _asked(
+            self.client, "GET", f"{base}{AGENT_ROUTES}/{agent_uid}/sessions/{session_uid}/conversation"
         )
+        if status >= 300:
+            raise _refusal(status, answered, f"Session {agent_uid}:{session_uid}'s conversation could not be read")
+        return dict(answered or {})
 
-    def write(
-        self, uid: str, app_uid: str, entries: Sequence[Mapping[str, Any]], *, opened_by: str = ""
+    def kept_conversation(self, address: str) -> dict[str, Any]:
+        """An ended (or with its runtime paused) session's export, as ai-agents keeps it."""
+        status, answered = _asked(self.client, "GET", f"{self.ai_agents}{KEPT_SESSIONS}/{address}/conversation")
+        if status >= 300:
+            raise _refusal(status, answered, f"Session {address}'s kept conversation could not be read")
+        # The export itself (what a runtime imports again), without what ai-agents keeps beside it (kind, state, title...).
+        return {key: value for key, value in dict(answered or {}).items() if key in EXPORT_KEYS}
+
+    def conversation(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        """A seat session's export: from its runtime while one runs it, else as ai-agents keeps it."""
+        if row.get("state") != "ended":
+            base = self.base(str(row.get("runtime_uid") or ""))
+            if base:
+                return self.live_conversation(base, str(row["agent_uid"]), str(row["uid"]))
+        return self.kept_conversation(str(row["address"]))
+
+    def fork(
+        self, base: str, agent_uid: str, session_uid: str, *, at: int | None, title: str | None
     ) -> dict[str, Any]:
-        body = {
-            "app_uid": app_uid,
-            "session_uid": uid,
-            "entries": list(entries),
-            "opened_by": opened_by,
-        }
-        return self._answer(
-            call(lambda: self.client._fetch(f"{self.base}/records", method="POST", json=body)),
-            f"Session {uid} could not be written",
+        """A new open session of the same agent sharing the history up to ``at`` messages (all unsaid)."""
+        body: dict[str, Any] = {"title": title or ""}
+        if at is not None:
+            body["at"] = at
+        status, answered = _asked(
+            self.client, "POST", f"{base}{AGENT_ROUTES}/{agent_uid}/sessions/{session_uid}/fork", body
         )
+        if status >= 300:
+            raise _refusal(status, answered, f"Session {agent_uid}:{session_uid} could not be forked")
+        return dict(answered or {})
 
-    def copy(
-        self, source: str, target: str, *, up_to_turn: int | None = None, title: str | None = None
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"from": source, "to": target}
-        if up_to_turn:
-            body["up_to_turn"] = up_to_turn
-        if title:
-            body["title"] = title
-        return self._answer(
-            call(lambda: self.client._fetch(f"{self.base}/records/copy", method="POST", json=body)),
-            f"Session {source} could not be cloned",
+    def import_(self, base: str, agent_uid: str, exported: Mapping[str, Any]) -> dict[str, Any]:
+        """An export imported onto the agent as a new session, under a new uid."""
+        uid = new_uid()
+        body = {**exported, "session_uid": uid, "address": f"{agent_uid}:{uid}"}
+        status, answered = _asked(
+            self.client, "PUT", f"{base}{AGENT_ROUTES}/{agent_uid}/sessions/{uid}/conversation", body
         )
+        if status >= 300:
+            raise _refusal(status, answered, f"A conversation could not be imported onto agent {agent_uid}")
+        return dict(answered or {})
+
+    def agent_on(self, base: str, agent_spec_id: str) -> str:
+        """The ULID of the agent a runtime serves under ``agent_spec_id``, or ``""``."""
+        from agent_runtimes.sessions.remote import agent_uid_of_listing
+
+        status, answered = _asked(self.client, "GET", f"{base}{RUNTIME_AGENTS}")
+        if status >= 300:
+            raise _refusal(status, answered, "The runtime's agents could not be read")
+        return agent_uid_of_listing((answered or {}).get("agents"), agent_spec_id)
 
 
 class LocalRecord:
@@ -226,21 +369,8 @@ class LocalRecord:
         self.store = FileSessionStore()
         self.teams = TeamSessionStore()
 
-    def session(self, uid: str, up_to_turn: int | None = None) -> dict[str, Any]:
-        row = self.store.describe(uid)
-        if row is None:
-            raise OrchestrationCommandError(f"There is no session {uid} in the local store.")
-        try:
-            entries = entries_up_to_turn(self.store.entries(uid), up_to_turn)
-        except SessionRefused as refused:
-            raise OrchestrationCommandError(refused.reason) from None
-        return {"session": row, "entries": entries}
-
-    def write(
-        self, uid: str, app_uid: str, entries: Sequence[Mapping[str, Any]], *, opened_by: str = ""
-    ) -> dict[str, Any]:
-        self.store.append(uid, entries, app_uid=app_uid, opened_by=opened_by)
-        return {"session_uid": uid, "written": len(entries)}
+    def session(self, uid: str) -> dict[str, Any] | None:
+        return self.store.describe(uid)
 
     def copy(
         self, source: str, target: str, *, up_to_turn: int | None = None, title: str | None = None
@@ -283,7 +413,7 @@ class LocalRecord:
 
 
 def seat_row(seat: str, session: Mapping[str, Any] | None, uid: str = "") -> dict[str, Any]:
-    """One seat of a team session, with its session as the record lists it, or none."""
+    """One seat of a team session, with its session as it is listed, or none."""
     if session is None:
         return {
             "id": seat,
@@ -296,11 +426,16 @@ def seat_row(seat: str, session: Mapping[str, Any] | None, uid: str = "") -> dic
     return {
         "id": seat,
         "session_uid": str(session.get("uid") or uid),
-        "state": check_state(str(session.get("state") or "")),
+        "state": check_state(str(session["state"])) if session.get("state") else None,
         "agent": str(session.get("agent") or ""),
         "harness": session.get("harness") or None,
         "turns": int(session.get("turns") or 0),
         "title": str(session.get("title") or ""),
+        **{
+            key: str(session[key])
+            for key in ("address", "agent_uid", "runtime_uid")
+            if session.get(key)
+        },
     }
 
 
@@ -308,10 +443,10 @@ def platform_team_session(
     the_client: Any,
     root: Execution,
     tree: Sequence[Execution],
-    record: PlatformRecord,
+    record: PlatformSessions,
     account: str | None,
 ) -> dict[str, Any]:
-    """The run as a team session: its state from the execution's, its seats' sessions from the record."""
+    """The run as a team session: its state from the execution's, its seats' sessions read by their uids."""
     team_id, seat = team_of(root)
     if not team_id or seat != "supervisor" or root.parent_execution_id:
         raise OrchestrationCommandError(
@@ -340,10 +475,8 @@ def platform_team_session(
         state, uid = latest.get(member.id, ("", None))
         if uid:
             read = record.session(uid)
-            row = seat_row(member.id, read["session"], uid)
-            owner = owner or str(
-                read["session"].get("opened_by") or read["session"].get("owner_uid") or ""
-            )
+            row = seat_row(member.id, read, uid)
+            owner = owner or str((read or {}).get("opened_by") or "")
         else:
             row = seat_row(member.id, None)
         row["execution_state"] = state
@@ -368,7 +501,7 @@ def local_team_session(record: LocalRecord, execution_id: str) -> dict[str, Any]
     if kept is None:
         raise OrchestrationCommandError(
             f"There is no team session {execution_id} in the local store: "
-            "`agent-teams sessions list --local` lists them."
+            "`agent-teams sessions ls --local` lists them."
         )
     return kept
 
@@ -379,7 +512,7 @@ def local_team_session(record: LocalRecord, execution_id: str) -> dict[str, Any]
 
 
 def _record(local: bool, account: str | None) -> Any:
-    return LocalRecord() if local else PlatformRecord(client(), account)
+    return LocalRecord() if local else PlatformSessions(client(), account)
 
 
 def _run(
@@ -404,7 +537,10 @@ def kept_team_session(record: Any, execution_id: str) -> dict[str, Any] | None:
     seats = []
     for seat in row.get("seats") or []:
         uid = str(seat.get("session_uid") or "")
-        described = record.session(uid)["session"] if uid else None
+        described = record.session(uid) if uid else None
+        if described is None and uid:
+            # Not listed (yet): what the file says of it.
+            described = {**seat, "uid": uid, "state": "", "turns": 0}
         seats.append(seat_row(str(seat["id"]), described, uid))
     return {**row, "state": check_state(str(row.get("state") or "")), "seats": seats}
 
@@ -417,7 +553,7 @@ def _session(local: bool, execution_id: str, account: str | None) -> tuple[dict[
     if local:
         raise OrchestrationCommandError(
             f"There is no team session {execution_id} in the local store: "
-            "`agent-teams sessions list --local` lists them."
+            "`agent-teams sessions ls --local` lists them."
         )
     the_client = record.client
     root, tree = _run(the_client, execution_id, account)
@@ -467,7 +603,7 @@ def local_option() -> Any:
     return typer.Option(
         False,
         "--local",
-        help="A self-hosted server's sessions, in its files, instead of Datalayer's record.",
+        help="A self-hosted server's sessions, in its files, instead of Datalayer's.",
     )
 
 
@@ -486,7 +622,7 @@ sessions_app = typer.Typer(
 )
 
 
-@sessions_app.command("list")
+@sessions_app.command("ls")
 @orchestration_command
 def list_sessions(
     team_id: Optional[str] = typer.Option(None, "--team", help="Only this team's sessions."),
@@ -507,7 +643,7 @@ def list_sessions(
             if all_sessions or session["state"] != "ended":
                 rows.append(session)
     else:
-        record = PlatformRecord(client(), account)
+        record = PlatformSessions(client(), account)
         listed = call(lambda: record.client.list_executions(account_uid=account))
         roots = [
             one
@@ -545,7 +681,7 @@ def list_sessions(
 @orchestration_command
 def show(
     execution_id: str = typer.Argument(
-        ..., help="The run: its root execution, as `agent-teams sessions list` lists it."
+        ..., help="The run: its root execution, as `agent-teams sessions ls` lists it."
     ),
     local: bool = local_option(),
     account: Optional[str] = account_option(),
@@ -794,7 +930,7 @@ def clone(
     account: Optional[str] = account_option(),
     output: OutputFormat = output_option(),
 ) -> None:
-    """A new team session, paused: each seat's session cloned, no workspace forked."""
+    """A new team session, paused: each seat's session forked where it runs, no workspace forked."""
     if (seat is None) != (at_turn is None):
         raise OrchestrationCommandError(
             "`--seat` and `--at` go together: the seat, and the turn its session is cut at."
@@ -829,22 +965,11 @@ def clone(
                 }
             )
             continue
-        target = new_uid()
-        copied = record.copy(
-            str(place["session_uid"]),
-            target,
-            up_to_turn=at_turn if seat == place["id"] else None,
-            title=title,
-        )
-        seats.append(
-            {
-                "id": place["id"],
-                "session_uid": target,
-                "agent": place.get("agent"),
-                "harness": place.get("harness"),
-                "cloned_from": {"uid": place["session_uid"], "at_turn": copied.get("at_turn")},
-            }
-        )
+        cut = at_turn if seat == place["id"] else None
+        if local:
+            seats.append(_clone_local_seat(record, place, cut, title))
+        else:
+            seats.append(_clone_platform_seat(record, place, cut, title))
     row = {
         "execution_id": new_execution,
         "team": dict(session["team"]),
@@ -867,52 +992,86 @@ def clone(
     )
 
 
-def described_row(row: Mapping[str, Any], app_id: str) -> dict[str, Any]:
-    """A session row as the record lists it, in the shape the file format exports —
-    `describe()`'s: `opened_by` as `{kind, uid}`, `app` as `{id, version}`."""
-    opened_by = row.get("opened_by")
-    if not isinstance(opened_by, Mapping):
-        uid = str(opened_by or row.get("owner_uid") or "")
-        opened_by = {"kind": "person" if uid else "nobody", "uid": uid}
-    app = row.get("app") if isinstance(row.get("app"), Mapping) else {}
-    version = int(row.get("version") or app.get("version") or 0)
+def _clone_local_seat(
+    record: LocalRecord, place: Mapping[str, Any], cut: int | None, title: str | None
+) -> dict[str, Any]:
+    """A seat's session copied in the file store under a new uid, whole or up to ``cut`` turns."""
+    source = str(place["session_uid"])
+    target = new_uid()
+    copied = record.copy(source, target, up_to_turn=cut, title=title)
     return {
-        **row,
-        "opened_by": opened_by,
-        "app": {"id": str(app.get("id") or "") or app_id, "version": version},
-        "instance": dict(
-            row.get("instance") or {"app_uid": str(row.get("app_uid") or ""), "version": version}
-        ),
+        "id": place["id"],
+        "session_uid": target,
+        "agent": place.get("agent"),
+        "harness": place.get("harness"),
+        "cloned_from": {"uid": source, "at_turn": copied.get("at_turn")},
     }
 
 
-def team_line(session: Mapping[str, Any], *, exported_by: str, redactions: int) -> dict[str, Any]:
-    """The first line of a team session's file (``record_type: team_session``)."""
+def _clone_platform_seat(
+    record: PlatformSessions, place: Mapping[str, Any], cut: int | None, title: str | None
+) -> dict[str, Any]:
+    """A seat's session cloned where its agent runs: an open or paused one
+    forked on its runtime; an ended one's kept conversation imported onto its
+    agent there under a new uid. Whole, or up to ``cut`` turns."""
+    seat = str(place["id"])
+    uid = str(place["session_uid"])
+    agent_uid = str(place.get("agent_uid") or "")
+    runtime_uid = str(place.get("runtime_uid") or "")
+    if not agent_uid:
+        raise OrchestrationCommandError(
+            f"Seat {seat}'s session {uid} is not listed on Datalayer (no agent holds it, and no "
+            "conversation of it is kept): there is nothing to clone it from."
+        )
+    base = record.base(runtime_uid)
+    if place.get("state") == "ended":
+        if not base:
+            raise OrchestrationCommandError(
+                f"Seat {seat}'s session {place.get('address') or uid} ended, and runtime "
+                f"{runtime_uid or '(none)'} that held its agent is not running: its conversation is "
+                "kept, but there is no agent to import it onto. Relaunch the runtime, then clone again."
+            )
+        exported = record.kept_conversation(str(place["address"]))
+        messages = list(exported.get("messages") or [])
+        keep = len(messages) if cut is None else _cut(seat, messages, cut)
+        details = dict(exported.get("details") or {})
+        if title:
+            details["title"] = title
+        made = record.import_(base, agent_uid, {**exported, "messages": messages[:keep], "details": details})
+        how = "imported"
+        at_turn = cut or turns_of(messages)
+    else:
+        if not base:
+            raise OrchestrationCommandError(
+                f"Seat {seat}'s session {place.get('address') or uid} is on runtime "
+                f"{runtime_uid or '(none)'}, which is not running: resume the runtime, then clone again."
+            )
+        at = None
+        if cut is not None:
+            at = _cut(seat, list(record.live_conversation(base, agent_uid, uid).get("messages") or []), cut)
+        made = record.fork(base, agent_uid, uid, at=at, title=title)
+        how = "forked"
+        at_turn = cut or int(place.get("turns") or 0)
     return {
-        "record_type": "team_session",
-        "format": FORMAT,
-        "execution_id": str(session["execution_id"]),
-        "team": {
-            "id": str(session["team"]["id"]),
-            "version": str(session["team"].get("version") or "0"),
-        },
-        "owner": {"uid": str((session.get("owner") or {}).get("uid") or "")},
-        "state": check_state(str(session["state"])),
-        "seats": [
-            {
-                "id": str(one["id"]),
-                "session_uid": str(one["session_uid"]),
-                "agent": str(one.get("agent") or ""),
-                "harness": one.get("harness") or None,
-            }
-            for one in session["seats"]
-            if one.get("session_uid")
-        ],
-        "lineage": dict(session.get("lineage") or {"forked_from": None, "imported_from": None}),
-        "exported_at": _now(),
-        "exported_by": {"uid": exported_by},
-        "redactions": int(redactions),
+        "id": seat,
+        "session_uid": str(made.get("session_uid") or ""),
+        "address": str(made.get("address") or ""),
+        "agent_uid": agent_uid,
+        "runtime_uid": runtime_uid,
+        "agent": place.get("agent"),
+        "harness": place.get("harness"),
+        "cloned_from": {"uid": uid, "address": str(place.get("address") or ""), "at_turn": at_turn, "how": how},
     }
+
+
+def _cut(seat: str, messages: Sequence[Mapping[str, Any]], turn: int) -> int:
+    """How many messages a seat's first ``turn`` turns are, or a refusal naming the turns it has."""
+    keep = messages_up_to_turn(messages, turn)
+    if keep is None:
+        raise OrchestrationCommandError(
+            f"Seat {seat}'s session has {turns_of(messages)} turns; there is no turn {turn} to clone it at."
+        )
+    return keep
 
 
 @sessions_app.command("export")
@@ -920,14 +1079,13 @@ def team_line(session: Mapping[str, Any], *, exported_by: str, redactions: int) 
 def export(
     execution_id: str = typer.Argument(..., help="The run to export: its root execution."),
     out: Optional[Path] = typer.Option(
-        None, "--out", help="The file; `<execution>.team-session.jsonl` beside you otherwise."
+        None, "--out", help="The file; `<execution>.team-session.json` beside you otherwise."
     ),
-    local: bool = local_option(),
     account: Optional[str] = account_option(),
     output: OutputFormat = output_option(),
 ) -> None:
-    """The team line, then each seat's session: a datalayer-session/1 file, redacted."""
-    session, record = _session(local, execution_id, account)
+    """The team, then each seat's conversation as its runtime exports it: one JSON file."""
+    session, record = _session(False, execution_id, account)
     without = [one["id"] for one in session["seats"] if not one.get("session_uid")]
     if without:
         raise OrchestrationCommandError(
@@ -936,96 +1094,86 @@ def export(
             + ", ".join(without)
             + " kept no session."
         )
-    fmt = _format()
-    exporter = str((session.get("owner") or {}).get("uid") or "")
-    lines: list[str] = []
-    redactions = 0
-    turns = 0
-    app_id = f"team-{session['team']['id']}"
-    for place in session["seats"]:
-        read = record.session(str(place["session_uid"]))
-        exported = fmt.export(
-            described_row(read["session"], app_id), read["entries"], exported_by=exporter
+    unlisted = [one["id"] for one in session["seats"] if not one.get("address")]
+    if unlisted:
+        raise OrchestrationCommandError(
+            f"Team session {execution_id} cannot be exported: the session of its seat"
+            + ("s " if len(unlisted) > 1 else " ")
+            + ", ".join(unlisted)
+            + " is not listed on Datalayer, open, paused or ended."
         )
-        redactions += exported.redactions
-        turns += exported.turns
-        lines.extend(exported.lines)
-    head = json.dumps(
-        team_line(session, exported_by=exporter, redactions=redactions),
-        ensure_ascii=False,
-        default=str,
-    )
-    text = "\n".join([head, *lines]) + "\n"
-    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-    path = out or Path(f"{execution_id}.team-session.jsonl")
-    path.write_text(text, encoding="utf-8")
-    said = {
-        "file": str(path),
-        "seats": len(session["seats"]),
-        "turns": turns,
-        "entries": len(lines) - len(session["seats"]),
-        "redactions": redactions,
-        "digest": digest,
+    seats: list[dict[str, Any]] = []
+    for place in session["seats"]:
+        row = {
+            "uid": place["session_uid"],
+            "address": place["address"],
+            "agent_uid": place.get("agent_uid"),
+            "runtime_uid": place.get("runtime_uid"),
+            "state": place.get("state"),
+        }
+        seats.append(
+            {
+                "id": str(place["id"]),
+                "agent": str(place.get("agent") or ""),
+                "session_uid": str(place["session_uid"]),
+                "address": str(place["address"]),
+                "conversation": record.conversation(row),
+            }
+        )
+    document = {
+        "format": FORMAT,
+        "execution_id": str(session["execution_id"]),
+        "team": {
+            "id": str(session["team"]["id"]),
+            "version": str(session["team"].get("version") or "0"),
+        },
+        "owner": {"uid": str((session.get("owner") or {}).get("uid") or "")},
+        "state": check_state(str(session["state"])),
+        "lineage": dict(session.get("lineage") or {"forked_from": None, "imported_from": None}),
+        "exported_at": _now(),
+        "seats": seats,
     }
+    text = json.dumps(document, ensure_ascii=False, indent=1, default=str) + "\n"
+    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    path = out or Path(f"{execution_id}.team-session.json")
+    path.write_text(text, encoding="utf-8")
+    messages = sum(len(one["conversation"].get("messages") or []) for one in seats)
+    turns = sum(turns_of(one["conversation"].get("messages") or []) for one in seats)
+    said = {"file": str(path), "seats": len(seats), "turns": turns, "messages": messages, "digest": digest}
     if emit(said, output):
         return
     console.print(
-        f"Exported {len(session['seats'])} seats, {turns} turns, {said['entries']} entries, {redactions} redactions → {path} ({digest}).",
+        f"Exported {len(seats)} seats, {turns} turns, {messages} messages → {path} ({digest}).",
         markup=False,
         highlight=False,
     )
 
 
-def _segments(  # noqa: C901
-    lines: Sequence[str],
-) -> tuple[dict[str, Any], list[tuple[dict[str, Any], list[str]]]]:
-    """The team line, and each seat's session line with its entry lines."""
+def read_team_file(text: str) -> dict[str, Any]:
+    """A team session file's document, or a refusal saying what it is instead."""
     try:
-        from agentspecs.sessions import SessionFileError, parse_line
-    except ImportError as error:
+        document = json.loads(text)
+    except ValueError:
+        raise OrchestrationCommandError("The file is not JSON: a team session file is one JSON document.") from None
+    if not isinstance(document, dict):
+        raise OrchestrationCommandError("The file is not a team session's: it is not a JSON object.")
+    if "session_uid" in document and "messages" in document:
         raise OrchestrationCommandError(
-            "A session file is read against agentspecs' schema: `pip install agentspecs`."
-        ) from error
-    parsed: list[tuple[Any, str]] = []
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except ValueError:
-            raise OrchestrationCommandError(f"Line {number} of the file is not JSON.") from None
-        try:
-            parsed.append((parse_line(value, line=number), line))
-        except SessionFileError as refused:
-            raise OrchestrationCommandError(str(refused)) from None
-    if not parsed:
-        raise OrchestrationCommandError(
-            "The file is empty: a team session file's first line is its team line."
+            "The file is one session's export, not a team session's: import it with `agent sessions import`."
         )
-    head, _ = parsed[0]
-    if head.record_type == "session":
+    if document.get("format") != FORMAT:
         raise OrchestrationCommandError(
-            "The file's first line is one session, not a team session: import it with `agent sessions import`."
+            f"A team session file says its format, {FORMAT}; this file says {document.get('format')!r}."
         )
-    if head.record_type != "team_session":
-        raise OrchestrationCommandError(
-            "A team session file's first line is a team line that says its format, datalayer-session/1; this file's first line does not."
-        )
-    segments: list[tuple[dict[str, Any], list[str]]] = []
-    for item, line in parsed[1:]:
-        if item.record_type == "session":
-            segments.append((item.model_dump(mode="json"), [line]))
-        elif item.record_type == "entry":
-            if not segments:
-                raise OrchestrationCommandError(
-                    "An entry line follows the team line before any seat's session line."
-                )
-            segments[-1][1].append(line)
-        else:
+    seats = document.get("seats")
+    if not isinstance(seats, list) or not seats:
+        raise OrchestrationCommandError("The file names no seat: there is nothing to import.")
+    for seat in seats:
+        if not isinstance(seat, dict) or not seat.get("id") or not isinstance(seat.get("conversation"), dict):
             raise OrchestrationCommandError(
-                "A team session file holds one team line, first; this one holds another."
+                "Each seat of a team session file names its id, its agent and its conversation; one does not."
             )
-    return head.model_dump(mode="json"), segments
+    return document
 
 
 @sessions_app.command("import")
@@ -1034,105 +1182,63 @@ def import_session(
     file: Path = typer.Argument(
         ..., help="A team session file, as `agent-teams sessions export` writes one."
     ),
-    local: bool = local_option(),
+    runtime: str = typer.Option(
+        ..., "--runtime", help="The running runtime whose agents the seats' conversations are imported onto."
+    ),
     account: Optional[str] = account_option(),
     output: OutputFormat = output_option(),
 ) -> None:
-    """A new team session, paused, whose seats are the file's sessions imported as new ones."""
+    """A new team session, paused: the file's conversations imported as new sessions."""
     if not file.is_file():
         raise OrchestrationCommandError(f"There is no file {file}.")
     text = file.read_text(encoding="utf-8")
-    head, segments = _segments(text.splitlines())
-    team = _catalogue_team(str(head["team"]["id"]))
+    document = read_team_file(text)
+    team = _catalogue_team(str((document.get("team") or {}).get("id") or ""))
     known = {member.id for member in team.agents}
-    for seat in head["seats"]:
+    for seat in document["seats"]:
         if seat["id"] not in known:
             raise OrchestrationCommandError(
                 f"The file's seat {seat['id']!r} is not a seat of team {team.id}: one of "
                 + ", ".join(sorted(known))
                 + "."
             )
-    by_uid = {str(session["uid"]): (session, lines) for session, lines in segments}
-    missing = [seat["id"] for seat in head["seats"] if str(seat["session_uid"]) not in by_uid]
+    record = PlatformSessions(client(), account)
+    base = record.base(runtime)
+    if not base:
+        raise OrchestrationCommandError(
+            f"Runtime {runtime} is not running: name a running runtime that serves the seats' agents."
+        )
+    agents = {str(seat["id"]): record.agent_on(base, str(seat.get("agent") or "")) for seat in document["seats"]}
+    missing = [f"{seat['id']} ({seat.get('agent') or 'no agent'})" for seat in document["seats"] if not agents[str(seat["id"])]]
     if missing:
         raise OrchestrationCommandError(
-            "The team line names seats whose session is not in the file: "
+            f"Runtime {runtime} serves no agent for the seat"
+            + ("s " if len(missing) > 1 else " ")
             + ", ".join(missing)
-            + "."
+            + ": name a runtime that serves them."
         )
-    fmt = _format()
-    record = _record(local, account)
-    importer = ""
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     seats: list[dict[str, Any]] = []
-    redactions = 0
-    for seat in head["seats"]:
-        session, lines = by_uid[str(seat["session_uid"])]
-        try:
-            imported = fmt.import_(lines)
-        except Exception as refused:
-            raise OrchestrationCommandError(str(getattr(refused, "reason", refused))) from None
-        uid = new_uid()
-        app_uid = f"team:{team.id}"
-        opening = {
-            "kind": "session",
-            "summary": f"A session of {team.name}'s seat {seat['id']} imported",
-            "payload": {
-                "app": f"team-{team.id}",
-                "state": "open",
-                "agent": str(imported.session.get("agent") or seat["agent"]),
-                "harness": imported.session.get("harness") or seat.get("harness"),
-                "runs_on": {"kind": "team_run", "execution_id": "", "seat": seat["id"]},
-                "title": str(imported.session.get("title") or ""),
-                "archived": False,
-                "lineage": {
-                    "forked_from": None,
-                    "imported_from": {
-                        "digest": digest,
-                        "exported_at": str(head["exported_at"]),
-                        "exported_by": str(head["exported_by"]["uid"]),
-                        "redactions": int(imported.redactions),
-                    },
-                },
-            },
-        }
-        kept = [e for e in imported.entries if e["kind"] not in ("session", "paused", "ended")]
-        trailer = [
-            {
-                "kind": "imported",
-                "summary": f"Imported from a file exported {head['exported_at']}",
-                "payload": {
-                    "digest": digest,
-                    "exported_at": str(head["exported_at"]),
-                    "exported_by": str(head["exported_by"]["uid"]),
-                    "redactions": int(imported.redactions),
-                    "file_version": FORMAT,
-                    "current_version": FORMAT,
-                    "source_uid": str(session["uid"]),
-                },
-            },
-            {
-                "kind": "paused",
-                "summary": "Imported, paused until its run resumes it",
-                "payload": {"state": "paused", "runs_on": {}},
-            },
-        ]
-        record.write(uid, app_uid, [opening, *kept, *trailer], opened_by=importer)
-        redactions += int(imported.redactions)
+    for seat in document["seats"]:
+        agent_uid = agents[str(seat["id"])]
+        made = record.import_(base, agent_uid, seat["conversation"])
         seats.append(
             {
                 "id": seat["id"],
-                "session_uid": uid,
-                "agent": opening["payload"]["agent"],
-                "harness": opening["payload"]["harness"],
-                "imported_from": str(session["uid"]),
+                "session_uid": str(made.get("session_uid") or ""),
+                "address": str(made.get("address") or ""),
+                "agent_uid": agent_uid,
+                "runtime_uid": runtime,
+                "agent": str(seat.get("agent") or ""),
+                "harness": None,
+                "imported_from": str(seat.get("address") or seat.get("session_uid") or ""),
             }
         )
     new_execution = f"team-session-{uuid.uuid4().hex[:12]}"
     row = {
         "execution_id": new_execution,
-        "team": {"id": team.id, "version": str(head["team"].get("version") or team.version or "0")},
-        "owner": {"uid": importer},
+        "team": {"id": team.id, "version": str((document.get("team") or {}).get("version") or team.version or "0")},
+        "owner": {"uid": ""},
         "state": "paused",
         "title": "",
         "seats": seats,
@@ -1140,9 +1246,8 @@ def import_session(
             "forked_from": None,
             "imported_from": {
                 "digest": digest,
-                "exported_at": str(head["exported_at"]),
-                "exported_by": str(head["exported_by"]["uid"]),
-                "redactions": redactions,
+                "exported_at": str(document.get("exported_at") or ""),
+                "execution_id": str(document.get("execution_id") or ""),
             },
         },
         "started_at": _now(),
@@ -1151,7 +1256,7 @@ def import_session(
     if emit(row, output):
         return
     console.print(
-        f"Imported as {new_execution} (paused, {len(seats)} seats, {redactions} redactions). "
+        f"Imported as {new_execution} (paused, {len(seats)} seats on runtime {runtime}). "
         f"Resume it: agent-teams sessions resume {new_execution}",
         markup=False,
         highlight=False,
@@ -1222,13 +1327,12 @@ def register(app: typer.Typer) -> None:
 __all__ = [
     "EXECUTION_TO_SESSION",
     "LocalRecord",
-    "PlatformRecord",
+    "PlatformSessions",
     "local_team_session",
     "platform_team_session",
     "register",
     "seat_row",
     "session_state_of",
     "sessions_app",
-    "team_line",
     "team_of",
 ]

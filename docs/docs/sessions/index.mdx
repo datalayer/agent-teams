@@ -12,44 +12,48 @@ kind of thing as an agent-runtimes session, one level up: it is listed,
 resumed, cloned, exported, imported and ended with the same words, and the
 shapes are the same — a team session row is the run (its execution id, its
 team, its owner, its state, its lineage) plus its seats, each with its session
-as the record lists it (uid, state, agent, harness, turns).
+(uid, address, state, agent, turns).
 
 A team session's **state** is read from the run's execution state: `created`,
 `assigned`, `running`, `waiting` and `retrying` are `open`; `paused` is
 `paused`; `completed`, `failed`, `cancelled` and `terminated` are `ended`. Any
 other word is refused in a sentence, never mapped to something else.
 
-Where the seats' sessions live is the record's business, not the run's: on
-Datalayer, a seat's worker opens an apps session and answers its uid on the
-task result; the run carries that uid to the seat's next task and the commands
-read the session from the record by it. The control plane keeps no copy. On a
-self-hosted server (`agent-teams serve`), the seats' sessions are files under
-`~/.datalayer/sessions/<uid>/entries.jsonl` — the same root `agent sessions`
-reads — and the run is one file under `~/.datalayer/teams/sessions/`.
+Where the seats' sessions live is their agents' business, not the run's: on
+Datalayer, a seat's session is a session of the seat's agent on a runtime,
+addressed `<AGENT_ULID>:<SESSION_ULID>`, and its uid rides on the seat's task
+result; the run carries that uid to the seat's next task and the commands read
+the session by it — an open or paused one from Runtimes
+(`GET /api/runtimes/v1/sessions/{uid}`: its address, agent, runtime, title and
+turns), an ended one from the conversations ai-agents keeps. The control plane
+keeps no copy. On a self-hosted server (`agent-teams serve`), the seats'
+sessions are files under `~/.datalayer/sessions/<uid>/entries.jsonl` — the
+same root `agent sessions` reads — and the run is one file under
+`~/.datalayer/teams/sessions/`.
 
 ```bash
 pip install "agent-teams[datalayer]"
 agent-teams sessions --help
 ```
 
-Every verb takes `--local` to act on a self-hosted server's files instead of
-Datalayer's record, `--account` to act in an organization, and `-o json` for a
-machine-readable answer.
+Every verb but `export` and `import` takes `--local` to act on a self-hosted
+server's files instead of Datalayer's sessions; every verb takes `--account`
+to act in an organization, and `-o json` for a machine-readable answer.
 
-## `agent-teams sessions list`
+## `agent-teams sessions ls`
 
 The caller's team sessions: each run, its state, its seats with their
 sessions. The runs that are not over, unless `--all`; one team's with
 `--team`.
 
 ```text
-$ agent-teams sessions list --team coding-agents --all
+$ agent-teams sessions ls --team coding-agents --all
                                                         2 team sessions
 ┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┓
 ┃ Execution            ┃ Team          ┃ State  ┃ Seats                                                                              ┃ Started             ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━┩
-│ exec_8f1c…           │ coding-agents │ ended  │ coder: 1f3a… paused shield-mvp-claude-code (claude-code) 2 turns; reviewer: 9b0e… … │ 2026-10-21T10:07:03 │
-│ team-session-3c2a…   │ coding-agents │ paused │ coder: 7d2c… paused shield-mvp-claude-code (claude-code) 2 turns; reviewer: …        │ 2026-10-21T10:40:11 │
+│ exec_8f1c…           │ coding-agents │ ended  │ coder: 1f3a… paused shield-mvp-claude-code 2 turns; reviewer: 9b0e… ended …         │ 2026-10-21T10:07:03 │
+│ team-session-3c2a…   │ coding-agents │ paused │ coder: 7d2c… open shield-mvp-claude-code 2 turns; reviewer: …                        │ 2026-10-21T10:40:11 │
 └──────────────────────┴───────────────┴────────┴──────────────────────────────────────────────────────────────────────────────────────┴─────────────────────┘
 ```
 
@@ -67,8 +71,8 @@ exec_8f1c… · coding-agents · ended (completed)
 ┏━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Seat     ┃ Session  ┃ State  ┃ Agent                  ┃ Harness     ┃ Turns ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━┩
-│ coder    │ 1f3a…    │ paused │ shield-mvp-claude-code │ claude-code │ 2     │
-│ reviewer │ 9b0e…    │ paused │ shield-mvp-codex       │ codex       │ 1     │
+│ coder    │ 1f3a…    │ paused │ shield-mvp-claude-code │             │ 2     │
+│ reviewer │ 9b0e…    │ ended  │ shield-mvp-codex       │             │ 1     │
 └──────────┴──────────┴────────┴────────────────────────┴─────────────┴───────┘
 ```
 

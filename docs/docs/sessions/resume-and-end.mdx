@@ -21,7 +21,7 @@ Refused in a sentence:
   to go on from it (`agent-teams sessions clone X`).* A run that is over —
   completed, failed or cancelled — ends its seats' sessions with it: they are
   no longer listed by `agent sessions`, which lists what runs or can be gone
-  on with; `agent-teams sessions list --all` lists ended runs, to clone or
+  on with; `agent-teams sessions ls --all` lists ended runs, to clone or
   export.
 - a run that is open — *Team session X is open, not paused.*
 - a team session that has no run yet (a clone, an import) is not refused: it
@@ -48,7 +48,7 @@ from its session (coder: 01m5…, reviewer: 01m6…).
 ## `agent-teams sessions end`
 
 Ends a run for good: on Datalayer the run is terminated and its seats'
-sessions end with it — each gets an `ended` entry in its record, by `run`. A
+sessions end with it — each ended, its conversation kept by ai-agents. A
 team session kept as a file (a clone, an import, a self-hosted run) is ended
 in its file, and with `--local` each seat's session too.
 

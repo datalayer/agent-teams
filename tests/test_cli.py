@@ -76,7 +76,7 @@ class TestCLIHelp:
         assert "config_file" in plain(result.stdout)
 
     def test_list_help(self):
-        result = runner.invoke(app, ["local", "list", "--help"])
+        result = runner.invoke(app, ["local", "ls", "--help"])
         assert result.exit_code == 0
 
     def test_status_help(self):

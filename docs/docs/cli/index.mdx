@@ -45,11 +45,11 @@ A run of a team is one root execution on the orchestration control plane: the
 supervisor answers it, and each seat the team schedules is a child execution
 under it. These commands name a team by its id and a run by its root
 execution, and act on the whole tree through the same implementation as
-`datalayer executions`. They sign in as the Datalayer CLI does.
+`datalayer works`. They sign in as the Datalayer CLI does.
 
 | Command | What it does |
 |---------|--------------|
-| `list [--prefix …]` | The catalogued teams: id, name, mode (`sequential`, `parallel`, `supervisor`) and how many seats |
+| `ls [--prefix …]` | The catalogued teams: id, name, mode (`sequential`, `parallel`, `supervisor`) and how many seats |
 | `show <team>` | Its supervisor and its seats in order: name, role, what each waits on, its goal |
 | `start <team> --goal … [--instructions …] [--criterion …] [--deadline …] [--watch]` | Start a run: the team's root execution, delegated the way a benchmark's team task is. `--watch` follows it until it is over |
 | `runs [<team>] [--active] [-n 20]` | A team's runs (every team's without one), latest first |
@@ -60,12 +60,12 @@ execution, and act on the whole tree through the same implementation as
 | `cancel <run> [--no-cascade]` | Stop the run and, by default, every seat under it; its history is kept |
 | `terminate <run> [--keep-worker]` | End the run for good and release its workers |
 | `artifacts <run>` | What the run produced, with every seat's by default |
-| `sessions list\|show\|resume\|swap\|clone\|export\|import\|end` | A run as a team session owning one session per seat: list, show, resume, swap a seat, clone, export, import, end — see [Sessions](../sessions) |
+| `sessions ls\|show\|resume\|swap\|clone\|export\|import\|end` | A run as a team session owning one session per seat: list, show, resume, swap a seat, clone, export, import, end — see [Sessions](../sessions) |
 
 Every command takes `--account` to act in an organization and `-o json` for a
 machine-readable answer. A mutating command derives its idempotency key from
 what it asks, so running the same `start` twice is the same run; pass
-`--idempotency-key` to start another. `list` and `show` read the team catalogue
+`--idempotency-key` to start another. `ls` and `show` read the team catalogue
 that ships with agent-runtimes.
 
 ```bash
@@ -80,7 +80,7 @@ agent-teams pause exec_5b8da50a4c83498d86a0b308bfb94909 --reason "Waiting for th
 
 The landing's anonymous page shows a team of two applications, the agentspecs
 team `sales-and-accounting`: **Sales** runs in the visitor's browser, and
-**Accounting** (the `accounting` application: the `worker-accountant` agent,
+**Accounting** (the `accounting` application: the `accountant` agent,
 the `odoo-accounting` MCP server, read only) runs in the cloud. `demo` puts the
 members that run in the cloud on Datalayer, under your own account:
 
@@ -90,7 +90,7 @@ pip install "agent-teams[demo]"
 
 The `demo` extra brings agent-runtimes and agentspecs: the team and
 application specs, and the client that reserves the runtime. You are the
-person the `datalayer` CLI signs in as: `datalayer login`, or
+person the `datalayer` CLI signs in as: `datalayer signin`, or
 `DATALAYER_API_KEY`.
 
 | Command | What it does |
@@ -205,12 +205,12 @@ supervisor:
 
 ---
 
-### `local list`
+### `local ls`
 
 List all teams on the server.
 
 ```bash
-agent-teams local list [OPTIONS]
+agent-teams local ls [OPTIONS]
 ```
 
 | Option | Default | Description |
