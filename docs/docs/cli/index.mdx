@@ -273,12 +273,12 @@ agent-teams local resume TEAM_ID [OPTIONS]
 
 ---
 
-### `local delete`
+### `local rm`
 
-Delete a team. The team must be stopped first (or use `--force`).
+Remove a team. The team must be stopped first (or use `--force`).
 
 ```bash
-agent-teams local delete TEAM_ID [OPTIONS]
+agent-teams local rm TEAM_ID [OPTIONS]
 ```
 
 | Option | Default | Description |
@@ -358,5 +358,5 @@ agent-teams local events abc-123-def
 
 # 6. Clean up
 agent-teams local stop abc-123-def
-agent-teams local delete abc-123-def
+agent-teams local rm abc-123-def
 ```

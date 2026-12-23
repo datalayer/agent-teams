@@ -219,13 +219,13 @@ def resume(
     typer.echo(f"Team {team_id} resumed.")
 
 
-@local_app.command()
-def delete(
+@local_app.command(name="rm")
+def rm(
     team_id: str = typer.Argument(..., help="Team ID"),
     server: str = typer.Option("localhost:8765", help="Server address"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
 ) -> None:
-    """Delete a team."""
+    """Remove a team."""
     if not force:
         confirm = typer.confirm(f"Delete team {team_id}?")
         if not confirm:

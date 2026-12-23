@@ -121,10 +121,14 @@ class TestCLIHelp:
         result = runner.invoke(app, ["local", "resume", "--help"])
         assert result.exit_code == 0
 
-    def test_delete_help(self):
-        result = runner.invoke(app, ["local", "delete", "--help"])
+    def test_rm_help(self):
+        result = runner.invoke(app, ["local", "rm", "--help"])
         assert result.exit_code == 0
         assert "--force" in plain(result.stdout)
+
+    def test_delete_is_no_command(self):
+        result = runner.invoke(app, ["local", "delete", "--help"])
+        assert result.exit_code != 0
 
     def test_assign_help(self):
         result = runner.invoke(app, ["local", "assign", "--help"])
