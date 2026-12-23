@@ -4,13 +4,13 @@ title: Export and import
 
 # Export and import a team session
 
-A team session travels as a `datalayer-session/1` file — the same JSONL file
-an agent-runtimes session travels as, with a **team line** first: the run, the
-team spec's id and version, the owner, the seats in order with their session
-uids, the lineage. Each seat's session follows it: its session line, then its
-entries, redacted (an `Authorization` header, a credential's shape, a declared
-secret's value, a URL's userinfo, the runtime's addresses) and counted.
-Credentials never travel; a file's bytes never travel.
+A team session travels as one JSON file, format `agent-teams-session/1`: the
+run, the team spec's id and version, the owner, the state, the lineage, and
+the seats in order, each with its agent, its session's address and its
+**conversation** — the runtime's export of the session (`address`,
+`agent_uid`, `session_uid`, `details`, `revision`, `messages`, `usage`), the
+same JSON `agent sessions export` writes, so one seat's conversation can also
+be imported alone with `agent sessions import`.
 
 ## `agent-teams sessions export`
 
@@ -18,42 +18,48 @@ Credentials never travel; a file's bytes never travel.
 agent-teams sessions export <run> [--out file]
 ```
 
+Each seat's conversation is read where it is: from the runtime that holds the
+session while one runs it (`GET {runtime}/api/v1/agents/{agent_uid}/sessions/{session_uid}/conversation`),
+else as ai-agents keeps it (`GET /api/ai-agents/v1/agents/sessions/{address}/conversation`).
+
 ```text
-$ agent-teams sessions export exec_8f1c… --out before-the-review.team-session.jsonl
-Exported 2 seats, 3 turns, 8 entries, 0 redactions → before-the-review.team-session.jsonl (sha256:…).
+$ agent-teams sessions export exec_8f1c… --out before-the-review.team-session.json
+Exported 2 seats, 3 turns, 6 messages → before-the-review.team-session.json (sha256:…).
 ```
 
-Refused in a sentence when a seat kept no session (409): *Team session X
-cannot be exported: its seat reviewer kept no session.* The file needs
-agent-runtimes beside agent-teams (`pip install agent-runtimes`): the format
-is its.
+Refused in a sentence when a seat kept no session: *Team session X cannot be
+exported: its seat reviewer kept no session.*
 
 ## `agent-teams sessions import`
 
 ```bash
-agent-teams sessions import <file>
+agent-teams sessions import <file> --runtime <uid>
 ```
 
-The inverse: the team line validated against the schema and the catalogue,
-each seat's session read as **untrusted data** (the caps, the kinds the record
-has) and written as a **new** session — a new uid, the importer its author,
-`imported_from` in its lineage, `paused` — and a new team session, `paused`,
-whose seats are those sessions, kept as a team session file.
+The inverse: the file checked against its format and the team against the
+catalogue, then each seat's conversation imported onto the agent the running
+runtime `--runtime` serves for the seat's agentspec (read from
+`GET {runtime}/api/v1/runtime-agents`), as a **new** session under a new ULID
+(`PUT {runtime}/api/v1/agents/{agent_uid}/sessions/{new}/conversation`), and
+a new team session, `paused`, whose seats are those sessions, kept as a team
+session file with `imported_from` in its lineage.
 
 ```text
-$ agent-teams sessions import before-the-review.team-session.jsonl
-Imported as team-session-5e7b… (paused, 2 seats, 0 redactions). Resume it: agent-teams sessions resume team-session-5e7b…
+$ agent-teams sessions import before-the-review.team-session.json --runtime rt-1
+Imported as team-session-5e7b… (paused, 2 seats on runtime rt-1). Resume it: agent-teams sessions resume team-session-5e7b…
 ```
 
 Refused in a sentence:
 
-- a team the catalogue does not have (422) — *No team 'x' is catalogued:
-  `agent-teams list` lists them.*
-- a file whose first line is one session — *import it with `agent sessions
+- a team the catalogue does not have — *No team 'x' is catalogued:
+  `agent-teams ls` lists them.*
+- a file that is one session's export — *import it with `agent sessions
   import`.*
-- a seat the team does not have, a seat whose session is not in the file, a
-  line that is not JSON, an entry of a kind the record does not have — each
-  named.
+- a runtime that is not running, or one that serves no agent for a seat —
+  *Runtime rt-1 serves no agent for the seat reviewer (shield-mvp-codex):
+  name a runtime that serves them.*
+- a seat the team does not have, a file that is not JSON or says another
+  format — each named.
 
-Resuming the imported team session into a new run waits on the control plane
-(see [Resume and end](./resume-and-end)).
+Export and import act on Datalayer's sessions; a self-hosted server's are
+moved with `agent sessions export` and `import`.

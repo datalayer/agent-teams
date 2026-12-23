@@ -10,7 +10,7 @@ Standalone (an app factory: nothing is built when this module is imported)::
 
     uvicorn --factory agent_teams.app:create_app --reload
 
-or ``agent-teams serve``.
+or ``agent-teams server``.
 
 Mounted inside another application::
 

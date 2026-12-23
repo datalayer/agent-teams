@@ -11,7 +11,7 @@ and the control plane runs its supervisor and its seats as children of that
 root. So every command here is a team-shaped front on what ``executions``
 already does:
 
-- ``list`` and ``show`` read the catalogue of team specs, which ships with
+- ``ls`` and ``show`` read the catalogue of team specs, which ships with
   agent-runtimes (``agent_runtimes.specs.teams``) — imported when asked for,
   because agent-runtimes depends on this package and not the other way round;
 - ``start`` delegates a goal to a team, and can follow it;
@@ -90,7 +90,7 @@ def the_team(team_id: str) -> Any:
     team = _catalogue().get_team_spec(team_id)
     if team is None:
         raise OrchestrationCommandError(
-            f"No team '{team_id}' is catalogued: `agent-teams list` lists them."
+            f"No team '{team_id}' is catalogued: `agent-teams ls` lists them."
         )
     return team
 
@@ -190,7 +190,7 @@ def list_teams(
 
 @orchestration_command
 def show(
-    team_id: str = typer.Argument(..., help="The team, as `agent-teams list` names it."),
+    team_id: str = typer.Argument(..., help="The team, as `agent-teams ls` names it."),
     output: OutputFormat = output_option(),
 ) -> None:
     """A team: its supervisor, its seats in order, what each is for and waits on."""
@@ -226,7 +226,7 @@ def show(
 
 @orchestration_command
 def start(
-    team_id: str = typer.Argument(..., help="The team to start, as `agent-teams list` names it."),
+    team_id: str = typer.Argument(..., help="The team to start, as `agent-teams ls` names it."),
     goal: str = typer.Option(..., "--goal", "-g", help="What the team is to do."),
     instructions: Optional[str] = typer.Option(
         None, "--instructions", help="Steering that applies from the start."
@@ -371,9 +371,9 @@ def status(
     # the session API by the uid the seat's execution carries (MH-P05).
     session: dict[str, Any] | None = None
     if team_of(root) and root.depth == 0:
-        from agent_teams.sessions_commands import PlatformRecord, platform_team_session
+        from agent_teams.sessions_commands import PlatformSessions, platform_team_session
 
-        session = platform_team_session(the_client, root, tree, PlatformRecord(the_client, account), account)
+        session = platform_team_session(the_client, root, tree, PlatformSessions(the_client, account), account)
         by_seat = {seat["id"]: seat for seat in session["seats"]}
         for row in rows:
             seat_id = row["executionId"] and next(
@@ -538,7 +538,7 @@ def terminate(
 
 def register(app: typer.Typer) -> None:
     """Add the platform commands to the ``agent-teams`` application."""
-    app.command("list")(list_teams)
+    app.command("ls")(list_teams)
     app.command("show")(show)
     app.command("start")(start)
     app.command("runs")(runs)

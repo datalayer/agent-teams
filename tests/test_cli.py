@@ -30,8 +30,9 @@ class TestCLIHelp:
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0
         assert "the catalogued teams run on Datalayer" in " ".join(plain(result.stdout).split())
-        # The self-hosted server's teams are their own group now; `serve` stays at the top.
-        assert "local" in plain(result.stdout) and "serve" in result.stdout
+        # The self-hosted server's teams are their own group now; `server` stays at the top.
+        assert "local" in plain(result.stdout)
+        assert re.search(r"\bserver\s+Start the agent-teams API server", plain(result.stdout))
 
     def test_listed_in_a_host_by_one_short_line(self):
         # In `datalayer --help` the group is one line among fifty: the long
@@ -64,11 +65,31 @@ class TestCLIHelp:
         plugin()[1].provide_cli(host)
         assert help_style_violations(host) == []
 
-    def test_serve_help(self):
-        result = runner.invoke(app, ["serve", "--help"])
+    def test_the_agent_cli_gets_it_as_teams(self):
+        # `agent teams …` is the `agent-teams` program: the `agent.cli` entry point's plugin adds the same
+        # application under `teams`.
+        import typer
+
+        from agent_teams.reactor_extension import agent_plugin
+
+        host = typer.Typer(name="agent")
+        host.command("other", help="Do the other thing.")(lambda: None)
+        agent_plugin()[1].provide_cli(host)
+        result = runner.invoke(host, ["teams", "--help"])
+        assert result.exit_code == 0
+        assert "server" in plain(result.stdout)
+
+    def test_server_help(self):
+        result = runner.invoke(app, ["server", "--help"])
         assert result.exit_code == 0
         assert "--port" in plain(result.stdout)
         assert "--host" in plain(result.stdout)
+
+    def test_serve_is_no_command(self):
+        # `server`, not `serve`: no alias kept.
+        result = runner.invoke(app, ["serve", "--help"])
+        assert result.exit_code != 0
+        assert "No such command" in plain(result.output)
 
     def test_create_help(self):
         result = runner.invoke(app, ["local", "create", "--help"])
@@ -76,7 +97,7 @@ class TestCLIHelp:
         assert "config_file" in plain(result.stdout)
 
     def test_list_help(self):
-        result = runner.invoke(app, ["local", "list", "--help"])
+        result = runner.invoke(app, ["local", "ls", "--help"])
         assert result.exit_code == 0
 
     def test_status_help(self):
@@ -100,10 +121,14 @@ class TestCLIHelp:
         result = runner.invoke(app, ["local", "resume", "--help"])
         assert result.exit_code == 0
 
-    def test_delete_help(self):
-        result = runner.invoke(app, ["local", "delete", "--help"])
+    def test_rm_help(self):
+        result = runner.invoke(app, ["local", "rm", "--help"])
         assert result.exit_code == 0
         assert "--force" in plain(result.stdout)
+
+    def test_delete_is_no_command(self):
+        result = runner.invoke(app, ["local", "delete", "--help"])
+        assert result.exit_code != 0
 
     def test_assign_help(self):
         result = runner.invoke(app, ["local", "assign", "--help"])

@@ -12,7 +12,7 @@ CLI: ``datalayer agent-teams …`` wherever both are installed.
 Teams on Datalayer — the catalogued teams, run on the orchestration control
 plane (``agent_teams.platform_cli``, needs ``agent-teams[datalayer]``)::
 
-    agent-teams list
+    agent-teams ls
     agent-teams show notebook-benchmark
     agent-teams start notebook-benchmark --goal "Profile customers.csv" --watch
     agent-teams runs notebook-benchmark --active
@@ -29,9 +29,9 @@ needs ``agent-teams[demo]``)::
 
 A self-hosted agent-teams server, and the teams it holds::
 
-    agent-teams serve --port 8765
+    agent-teams server --port 8765
     agent-teams local create team.yaml
-    agent-teams local list
+    agent-teams local ls
     agent-teams local status <team-id>
     agent-teams local assign <team-id> "Analyse quarterly data"
     agent-teams local start | stop | pause | resume | delete <team-id>
@@ -49,13 +49,15 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from reactor.cli import Typer
 
-app = typer.Typer(
+# The reactor's Typer: its commands and options list alphabetically, at every level.
+app = Typer(
     name="agent-teams",
     help=(
         "Agent teams: the catalogued teams run on Datalayer — list, show, start one, "
         "follow, steer, pause, resume, cancel or terminate a run — and `local`, the teams "
-        "of a self-hosted agent-teams server (`agent-teams serve`)."
+        "of a self-hosted agent-teams server (`agent-teams server`)."
     ),
     # What a listing of this group among others shows (`datalayer --help`):
     # one line; the sentence above is this group's own `--help`.
@@ -63,7 +65,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-#: The teams a self-hosted server holds (`agent-teams serve`). Under their own
+#: The teams a self-hosted server holds (`agent-teams server`). Under their own
 #: group since the platform's commands took the top level: five of the names —
 #: list, status, start, pause, resume — are the same words for other things.
 local_app = typer.Typer(
@@ -105,7 +107,7 @@ def _print_json(data) -> None:
 # ---------------------------------------------------------------------------
 
 @app.command()
-def serve(
+def server(
     host: str = typer.Option("0.0.0.0", help="Bind address"),
     port: int = typer.Option(8765, help="Port number"),
     reload: bool = typer.Option(False, help="Enable auto-reload for development"),
@@ -149,7 +151,7 @@ def create_team(
     typer.echo(f"Team created: {resp.json().get('id', 'unknown')}")
 
 
-@local_app.command("list")
+@local_app.command("ls")
 def list_teams(
     server: str = typer.Option("localhost:8765", help="Server address"),
 ) -> None:
@@ -217,13 +219,13 @@ def resume(
     typer.echo(f"Team {team_id} resumed.")
 
 
-@local_app.command()
-def delete(
+@local_app.command(name="rm")
+def rm(
     team_id: str = typer.Argument(..., help="Team ID"),
     server: str = typer.Option("localhost:8765", help="Server address"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
 ) -> None:
-    """Delete a team."""
+    """Remove a team."""
     if not force:
         confirm = typer.confirm(f"Delete team {team_id}?")
         if not confirm:

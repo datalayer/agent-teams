@@ -4,11 +4,15 @@
 
 """`agent-teams sessions …`: a team run as a session (MH-22, MH-41, MH-24, MH-25, MH-39, MH-40).
 
-Against a fake control plane and record: a run of the `coding-agents` team
-with its two seats, each seat's session read from the record by the uid its
-execution's attempt carries; the run's state mapped from the execution's,
-any other word refused; one test per verb and one per refusal sentence;
-`sessions list --team coding-agents` shows the run.
+Against a fake control plane, Runtimes, ai-agents and one runtime: a run of
+the `coding-agents` team with its two seats, each seat's session read by the
+uid its execution's attempt carries — the coder's open or paused on runtime
+`rt-1` (the Operator's, through Runtimes), the reviewer's ended (the
+conversation ai-agents keeps) unless its seat runs; the run's state mapped
+from the execution's, any other word refused; one test per verb and one per
+refusal sentence; `sessions ls --team coding-agents` shows the run. A clone
+forks a live seat session on its runtime and imports an ended one's kept
+conversation onto its agent there.
 """
 
 from __future__ import annotations
@@ -80,13 +84,36 @@ def an_attempt(execution_id: str, session_id: str | None) -> Attempt:
     )
 
 
-def _session_row(uid: str, *, agent: str, harness: str, turns: int, state: str = "paused") -> dict[str, Any]:
+CODER_AGENT = "01JAGENTCODER0000000000000"
+REVIEWER_AGENT = "01JAGENTREVIEWER0000000000"
+RUNTIME = "rt-1"
+BASE = f"https://r1.test/agent-runtimes/pool/{RUNTIME}"
+
+
+def _messages(turns: int) -> list[dict[str, Any]]:
+    """An export's messages, Pydantic AI's JSON: one asked request and one answer per turn."""
+    messages: list[dict[str, Any]] = []
+    for n in range(1, turns + 1):
+        messages.append({"kind": "request", "parts": [{"part_kind": "user-prompt", "content": f"Ask {n}"}]})
+        messages.append({"kind": "response", "parts": [{"part_kind": "text", "content": f"Answer {n}"}]})
+    return messages
+
+
+def _export(agent_uid: str, uid: str, turns: int) -> dict[str, Any]:
     return {
-        "uid": uid, "app_uid": f"team:{TEAM}", "owner_uid": "ada", "opened_by": "ada", "state": state,
-        "agent": agent, "harness": harness, "title": "Add a test", "archived": False,
-        "runs_on": {"kind": "team_run", "execution_id": ROOT, "seat": "coder" if "coder" in uid else "reviewer"},
-        "lineage": {"forked_from": None, "imported_from": None}, "turns": turns, "started_at": NOW,
-        "app": {"id": f"team-{TEAM}", "version": 1}, "instance": {"app_uid": f"team:{TEAM}", "version": 1},
+        "address": f"{agent_uid}:{uid}", "agent_uid": agent_uid, "session_uid": uid,
+        "details": {"scope": "ada", "title": "Add a test", "locality": "cloud", "state": "open"},
+        "revision": 1, "messages": _messages(turns), "usage": {},
+    }
+
+
+def _operator_session(uid: str, agent_uid: str, *, agent: str, turns: int, state: str) -> dict[str, Any]:
+    """An AgentSession as the Operator answers it through Runtimes."""
+    return {
+        "session_uid": uid, "agent_uid": agent_uid, "address": f"{agent_uid}:{uid}",
+        "owner": {"userUid": "ada"}, "runs": {"agentSpecId": agent}, "opened_by": "ada",
+        "placement": {"engine": "datalayer", "runtimeUid": RUNTIME}, "state": state,
+        "runtime_uid": RUNTIME, "title": "Add a test", "turns": turns, "usage": {},
     }
 
 
@@ -119,12 +146,33 @@ class World:
             an_execution("exec_other", "jupyter-data-analyst", root="exec_other"),
         ]
         self.attempts = {"exec_coder": [an_attempt("exec_coder", "sess-coder")], "exec_reviewer": [an_attempt("exec_reviewer", reviewer_session)]}
-        self.sessions = {
-            "sess-coder": (_session_row("sess-coder", agent="shield-mvp-claude-code", harness="claude-code", turns=2), _entries("sess-coder", 2)),
-            "sess-reviewer": (_session_row("sess-reviewer", agent="shield-mvp-codex", harness="codex", turns=1, state="open" if reviewer_state is ExecutionState.RUNNING else "paused"), _entries("sess-reviewer", 1)),
+        # Open and paused sessions, the Operator's (through Runtimes); ended ones, ai-agents' kept conversations.
+        self.live = {"sess-coder": _operator_session("sess-coder", CODER_AGENT, agent="shield-mvp-claude-code", turns=2, state="paused")}
+        self.ended: dict[str, dict[str, Any]] = {}
+        if reviewer_state is ExecutionState.RUNNING:
+            self.live["sess-reviewer"] = _operator_session("sess-reviewer", REVIEWER_AGENT, agent="shield-mvp-codex", turns=1, state="open")
+        else:
+            self.ended["sess-reviewer"] = {
+                "uid": "sess-reviewer", "session_uid": "sess-reviewer", "address": f"{REVIEWER_AGENT}:sess-reviewer",
+                "agent_uid": REVIEWER_AGENT, "state": "ended", "agent": "shield-mvp-codex", "agent_spec_id": "shield-mvp-codex",
+                "title": "Review it", "turns": 1, "runtime_uid": RUNTIME,
+            }
+        # What the runtime holds: each agent's sessions' exports.
+        self.conversations = {
+            f"{CODER_AGENT}:sess-coder": _export(CODER_AGENT, "sess-coder", 2),
+            f"{REVIEWER_AGENT}:sess-reviewer": _export(REVIEWER_AGENT, "sess-reviewer", 1),
         }
-        self.recorded: dict[str, Any] = {"written": [], "copied": [], "resumed": [], "terminated": [], "steered": []}
-        self.urls = SimpleNamespace(ai_agents_url="https://ai-agents.test")
+        self.running = {RUNTIME}
+        self.runtime_agents = [
+            {"id": "shield-mvp-claude-code", "agent_uid": CODER_AGENT},
+            {"id": "shield-mvp-codex", "agent_uid": REVIEWER_AGENT},
+        ]
+        self.recorded: dict[str, Any] = {"forked": [], "imported": [], "resumed": [], "terminated": [], "steered": []}
+        self.urls = SimpleNamespace(ai_agents_url="https://ai-agents.test", runtimes_url="https://runtimes.test")
+        self.minted = 0
+
+    def get_profile(self) -> Any:
+        return SimpleNamespace(uid="ada")
 
     # -- the control plane --
     def list_executions(self, *, root_execution_id: str | None = None, account_uid: str | None = None, **_: Any) -> list[Execution]:
@@ -148,8 +196,12 @@ class World:
     def steer_execution(self, command: Any, *, account_uid: str | None = None) -> Any:
         return self._receipt("steered", command)
 
-    # -- the record --
+    # -- Runtimes, ai-agents and the runtime --
     def _fetch(self, url: str, *, method: str = "GET", json: Any = None) -> Response:
+        if url.startswith("https://runtimes.test"):
+            return self._runtimes(url[len("https://runtimes.test"):], method)
+        if url.startswith(BASE):
+            return self._runtime(url[len(BASE):], method, json)
         path = url.split("/api/ai-agents/v1", 1)[1]
         if method == "POST" and path.startswith("/orchestration/executions/from-session"):
             self.recorded.setdefault("from_session", []).append(dict(json))
@@ -164,42 +216,55 @@ class World:
                 "fromAgent": "shield-mvp-claude-code", "toAgent": json["agent"], "atTurn": 2, "how": "record",
                 "said": "This conversation was with Claude Code until turn 2; from here it is with Codex.", "steered": True,
             })
-        path = path[len("/apps"):] if path.startswith("/apps") else path
-        if method == "GET" and path.startswith("/records/sessions/"):
-            uid = path[len("/records/sessions/"):].split("?")[0]
-            if uid not in self.sessions:
-                return Response(404, {"detail": f"You had no session {uid}."})
-            row, entries = self.sessions[uid]
-            return Response(200, {"session": row, "entries": entries})
-        if method == "POST" and path == "/records/copy":
-            source = json["from"]
-            if source not in self.sessions:
-                return Response(404, {"detail": f"You had no session {source}."})
-            row, entries = self.sessions[source]
-            at_turn = json.get("up_to_turn") or row["turns"]
-            if at_turn > row["turns"]:
-                return Response(422, {"detail": f"Session {source} has {row['turns']} turns; there is no turn {at_turn} to cut it at."})
-            self.recorded["copied"].append(dict(json))
-            clone = {**row, "uid": json["to"], "state": "paused", "turns": at_turn, "lineage": {"forked_from": {"uid": source, "at_turn": at_turn}, "imported_from": None}}
-            self.sessions[json["to"]] = (clone, entries[: 1 + 2 * at_turn])
-            return Response(201, {"success": True, "from": source, "to": json["to"], "at_turn": at_turn, "copied": 1 + 2 * at_turn})
-        if method == "POST" and path == "/records":
-            self.recorded["written"].append(dict(json))
-            # Written, it is listed: a row from its head and its life, as ai-agents keeps one.
-            entries = list(json["entries"])
-            head = next(e["payload"] for e in entries if e["kind"] == "session")
-            state = "open"
-            for entry in entries:
-                if entry["kind"] in ("paused", "ended"):
-                    state = entry["payload"]["state"]
-            row = {
-                "uid": json["session_uid"], "app_uid": json["app_uid"], "owner_uid": json.get("opened_by") or "",
-                "opened_by": json.get("opened_by") or "", "state": state, "agent": head["agent"], "harness": head.get("harness"),
-                "title": head.get("title") or "", "archived": False, "runs_on": None, "lineage": head.get("lineage"),
-                "turns": sum(1 for e in entries if e["kind"] == "turn"), "started_at": NOW,
-            }
-            self.sessions[json["session_uid"]] = (row, [{"at": NOW, **e} for e in entries])
-            return Response(200, {"success": True})
+        if method == "GET" and path.startswith("/agents/sessions?"):
+            assert "state=ended" in path and "opened_by=ada" in path
+            return Response(200, {"success": True, "sessions": list(self.ended.values())})
+        if method == "GET" and path.startswith("/agents/sessions/") and path.endswith("/conversation"):
+            address = path[len("/agents/sessions/"):-len("/conversation")]
+            if not any(one["address"] == address for one in self.ended.values()):
+                return Response(404, {"detail": f"No conversation of yours is kept at {address}."})
+            return Response(200, {"success": True, **dict(self.conversations[address]), "address": address, "state": "ended", "kind": "ended"})
+        return Response(404, {"detail": f"No route {method} {path}"})
+
+    def _runtimes(self, path: str, method: str) -> Response:
+        if method == "GET" and path.startswith("/api/runtimes/v1/sessions/"):
+            uid = path.rpartition("/")[2]
+            if uid not in self.live:
+                return Response(404, {"detail": f"You have no session {uid}."})
+            return Response(200, {"success": True, "session": self.live[uid]})
+        if method == "GET" and path.startswith("/api/runtimes/v1/runtimes/"):
+            uid = path.rpartition("/")[2]
+            if uid not in self.running:
+                return Response(404, {"success": False, "message": f"No runtime {uid}."})
+            return Response(200, {"success": True, "runtime": {"uid": uid, "ingress": f"https://r1.test/jupyter/server/pool/{uid}"}})
+        return Response(404, {"detail": f"No route {method} {path}"})
+
+    def _runtime(self, path: str, method: str, body: Any) -> Response:
+        if method == "GET" and path == "/api/v1/runtime-agents":
+            return Response(200, {"agents": self.runtime_agents})
+        parts = path.split("/")  # ['', 'api', 'v1', 'agents', agent, 'sessions', session, verb?]
+        agent_uid, session_uid, verb = parts[4], parts[6], (parts[7] if len(parts) > 7 else "")
+        address = f"{agent_uid}:{session_uid}"
+        if method == "GET" and verb == "conversation":
+            return Response(200, self.conversations[address])
+        if method == "POST" and verb == "fork":
+            if address not in self.conversations:
+                return Response(404, {"detail": f"No session {address} is kept here."})
+            self.minted += 1
+            new = f"01JFORKED{self.minted:017d}"
+            source = self.conversations[address]
+            keep = body.get("at")
+            messages = source["messages"] if keep is None else source["messages"][:keep]
+            self.conversations[f"{agent_uid}:{new}"] = {**source, "session_uid": new, "address": f"{agent_uid}:{new}", "messages": messages}
+            self.recorded["forked"].append({"address": address, **body})
+            return Response(201, {"address": f"{agent_uid}:{new}", "agent_uid": agent_uid, "session_uid": new, "title": body.get("title") or "", "state": "open", "turns": len(messages) // 2, "forked_from": session_uid})
+        if method == "PUT" and verb == "conversation":
+            assert body["session_uid"] == session_uid
+            if address in self.conversations:
+                return Response(409, {"detail": f"Session {address} is kept here already."})
+            self.conversations[address] = dict(body)
+            self.recorded["imported"].append({"address": address, **body})
+            return Response(201, {"address": address, "agent_uid": agent_uid, "session_uid": session_uid, "title": (body.get("details") or {}).get("title") or "", "state": "open", "turns": len(body["messages"]) // 2})
         return Response(404, {"detail": f"No route {method} {path}"})
 
 
@@ -237,8 +302,11 @@ def test_a_run_with_two_seats_is_described_in_both_shapes(world: World) -> None:
     assert shown["state"] == "ended" and shown["execution_state"] == "completed" and shown["owner"] == {"uid": "ada"}
     assert [seat["id"] for seat in shown["seats"]] == ["coder", "reviewer"]
     coder, reviewer = shown["seats"]
-    assert (coder["session_uid"], coder["state"], coder["agent"], coder["harness"], coder["turns"]) == ("sess-coder", "paused", "shield-mvp-claude-code", "claude-code", 2)
-    assert (reviewer["session_uid"], reviewer["agent"], reviewer["turns"]) == ("sess-reviewer", "shield-mvp-codex", 1)
+    assert (coder["session_uid"], coder["state"], coder["agent"], coder["turns"]) == ("sess-coder", "paused", "shield-mvp-claude-code", 2)
+    assert (coder["address"], coder["runtime_uid"]) == (f"{CODER_AGENT}:sess-coder", RUNTIME)
+    # The reviewer's session ended: no runtime holds it, ai-agents keeps its conversation.
+    assert (reviewer["session_uid"], reviewer["state"], reviewer["agent"], reviewer["turns"]) == ("sess-reviewer", "ended", "shield-mvp-codex", 1)
+    assert reviewer["address"] == f"{REVIEWER_AGENT}:sess-reviewer"
     # `agent-teams status` gains each seat's session line, the same facts.
     status = json.loads(plain(runner.invoke(app, ["status", ROOT, "-o", "json"]).stdout))
     assert status["session"]["seats"] == shown["seats"]
@@ -250,12 +318,12 @@ def test_a_run_with_two_seats_is_described_in_both_shapes(world: World) -> None:
 
 
 def test_the_list_shows_the_drills_run_by_team(world: World) -> None:
-    listed = json.loads(plain(invoke("list", "--team", TEAM, "--all", "-o", "json").stdout))["sessions"]
+    listed = json.loads(plain(invoke("ls", "--team", TEAM, "--all", "-o", "json").stdout))["sessions"]
     assert [one["execution_id"] for one in listed] == [ROOT]
     assert listed[0]["seats"][0]["session_uid"] == "sess-coder"
-    assert json.loads(plain(invoke("list", "--team", TEAM, "-o", "json").stdout))["sessions"] == []  # ended, without --all
-    text = plain(invoke("list", "--all").stdout)
-    assert ROOT in text and "coder: sess-coder paused shield-mvp-claude-code (claude-code) 2 turns" in text
+    assert json.loads(plain(invoke("ls", "--team", TEAM, "-o", "json").stdout))["sessions"] == []  # ended, without --all
+    text = plain(invoke("ls", "--all").stdout)
+    assert ROOT in text and "coder: sess-coder paused shield-mvp-claude-code 2 turns" in text
 
 
 def test_a_run_that_is_not_a_teams_is_refused(world: World) -> None:
@@ -327,59 +395,91 @@ def test_swap_refuses_a_running_seat_a_seat_without_a_session_and_an_unknown_sea
 # --- clone (MH-40) -------------------------------------------------------------------------
 
 
-def test_clone_copies_each_seats_session_into_a_paused_team_session_with_lineage(world: World) -> None:
+def test_clone_forks_a_live_seat_session_and_imports_an_ended_ones_conversation(world: World) -> None:
     result = invoke("clone", ROOT, "--title", "Before the review", "-o", "json")
     assert result.exit_code == 0, result.output
     row = json.loads(plain(result.stdout))
     assert row["state"] == "paused" and row["lineage"] == {"forked_from": {"execution_id": ROOT}, "imported_from": None}
     assert row["title"] == "Before the review" and row["execution_id"].startswith("team-session-")
     coder, reviewer = row["seats"]
-    assert coder["cloned_from"] == {"uid": "sess-coder", "at_turn": 2} and reviewer["cloned_from"] == {"uid": "sess-reviewer", "at_turn": 1}
-    assert {one["from"] for one in world.recorded["copied"]} == {"sess-coder", "sess-reviewer"}
-    assert coder["session_uid"] != "sess-coder" and coder["session_uid"] in world.sessions
-    # Kept where the run is not: the team session's file, listed and shown; the source untouched.
+    # The coder's paused session forked on its runtime, whole, titled.
+    assert world.recorded["forked"] == [{"address": f"{CODER_AGENT}:sess-coder", "title": "Before the review"}]
+    assert coder["cloned_from"] == {"uid": "sess-coder", "address": f"{CODER_AGENT}:sess-coder", "at_turn": 2, "how": "forked"}
+    assert coder["address"] == f"{CODER_AGENT}:{coder['session_uid']}" and coder["runtime_uid"] == RUNTIME
+    assert len(world.conversations[coder["address"]]["messages"]) == 4
+    # The reviewer's ended session: its kept conversation imported onto its agent on the runtime, under a new uid.
+    [imported] = world.recorded["imported"]
+    assert imported["address"] == reviewer["address"] == f"{REVIEWER_AGENT}:{reviewer['session_uid']}"
+    assert reviewer["session_uid"] != "sess-reviewer" and len(imported["messages"]) == 2
+    assert imported["details"]["title"] == "Before the review"
+    assert reviewer["cloned_from"] == {"uid": "sess-reviewer", "address": f"{REVIEWER_AGENT}:sess-reviewer", "at_turn": 1, "how": "imported"}
+    # Kept where the run is not: the team session's file, listed and shown; the sources untouched.
     assert TeamSessionStore().get(row["execution_id"])["seats"][0]["session_uid"] == coder["session_uid"]
-    assert world.sessions["sess-coder"][0]["state"] == "paused" and world.sessions["sess-coder"][0]["turns"] == 2
+    assert len(world.conversations[f"{CODER_AGENT}:sess-coder"]["messages"]) == 4
+    shown = json.loads(plain(invoke("show", row["execution_id"], "-o", "json").stdout))
+    assert [one["session_uid"] for one in shown["seats"]] == [coder["session_uid"], reviewer["session_uid"]]
+    assert shown["seats"][0]["agent"] == "shield-mvp-claude-code"
+    # Resumed: a new root carrying the forked sessions, through `executions.from-session`.
+    resumed = invoke("resume", row["execution_id"])
+    assert resumed.exit_code == 0, resumed.output
+    [asked] = world.recorded["from_session"]
+    assert asked["sessions"] == {"coder": coder["session_uid"], "reviewer": reviewer["session_uid"]}
 
 
 def test_clone_cuts_one_seat_at_a_turn_and_refuses_a_turn_it_lacks(world: World) -> None:
     result = invoke("clone", ROOT, "--seat", "coder", "--at", "1", "-o", "json")
     assert result.exit_code == 0, result.output
     row = json.loads(plain(result.stdout))
-    assert row["seats"][0]["cloned_from"] == {"uid": "sess-coder", "at_turn": 1}
-    assert row["seats"][1]["cloned_from"] == {"uid": "sess-reviewer", "at_turn": 1}
+    assert row["seats"][0]["cloned_from"]["at_turn"] == 1 and row["seats"][1]["cloned_from"]["at_turn"] == 1
+    # The fork keeps the first turn's messages: the request asked and its answer.
+    assert world.recorded["forked"] == [{"address": f"{CODER_AGENT}:sess-coder", "title": "", "at": 2}]
     lacks = invoke("clone", ROOT, "--seat", "coder", "--at", "7")
     assert lacks.exit_code != 0 and "Seat coder's session has 2 turns; there is no turn 7 to clone it at." in plain(lacks.output)
     half = invoke("clone", ROOT, "--seat", "coder")
     assert half.exit_code != 0 and "`--seat` and `--at` go together" in plain(half.output)
 
 
+def test_clone_cuts_an_ended_seats_conversation_before_importing_it(world: World) -> None:
+    result = invoke("clone", ROOT, "--seat", "reviewer", "--at", "1", "-o", "json")
+    assert result.exit_code == 0, result.output
+    [imported] = world.recorded["imported"]
+    assert len(imported["messages"]) == 2
+    assert json.loads(plain(result.stdout))["seats"][1]["cloned_from"]["how"] == "imported"
+
+
+def test_clone_refuses_a_seat_whose_runtime_is_not_running(world: World) -> None:
+    world.running.clear()
+    result = invoke("clone", ROOT)
+    assert result.exit_code != 0
+    said = " ".join(plain(result.output).split())
+    assert f"Seat coder's session {CODER_AGENT}:sess-coder is on runtime {RUNTIME}, which is not running: resume the runtime, then clone again." in said
+    assert world.recorded["forked"] == [] and world.recorded["imported"] == []
+
+
+def test_clone_refuses_an_ended_seat_whose_agent_no_runtime_runs(world: World) -> None:
+    world.ended["sess-reviewer"]["runtime_uid"] = "rt-gone"
+    result = invoke("clone", ROOT)
+    assert result.exit_code != 0
+    said = " ".join(plain(result.output).split())
+    assert "Seat reviewer's session" in said and "runtime rt-gone that held its agent is not running" in said
+
+
 # --- export and import (MH-24, MH-39) ----------------------------------------------------
 
 
-def test_export_writes_the_team_line_then_each_seats_session_redacted(world: World, tmp_path: Path) -> None:
-    out = tmp_path / "run.team-session.jsonl"
+def test_export_writes_the_team_then_each_seats_conversation(world: World, tmp_path: Path) -> None:
+    out = tmp_path / "run.team-session.json"
     result = invoke("export", ROOT, "--out", str(out))
     assert result.exit_code == 0, result.output
-    assert "Exported 2 seats, 3 turns" in plain(result.output) and "redactions" in plain(result.output)
-    lines = [json.loads(line) for line in out.read_text().splitlines()]
-    head = lines[0]
-    assert head["record_type"] == "team_session" and head["format"] == "datalayer-session/1"
-    assert head["execution_id"] == ROOT and head["team"] == {"id": TEAM, "version": "0.0.1"} and head["state"] == "ended"
-    assert head["seats"] == [
-        {"id": "coder", "session_uid": "sess-coder", "agent": "shield-mvp-claude-code", "harness": "claude-code"},
-        {"id": "reviewer", "session_uid": "sess-reviewer", "agent": "shield-mvp-codex", "harness": "codex"},
-    ]
-    sessions = [line for line in lines if line["record_type"] == "session"]
-    assert [one["uid"] for one in sessions] == ["sess-coder", "sess-reviewer"]
-    # The bearer in a tool row is redacted and counted.
-    entries = [line for line in lines if line["record_type"] == "entry"]
-    assert all("sk-secret-1" not in json.dumps(line) for line in entries)
-    assert head["redactions"] == 3 and sum(one["redactions"] for one in sessions) == 3
-    from agentspecs.sessions import parse_line
-
-    for number, line in enumerate(lines, 1):
-        parse_line(line, line=number)
+    assert "Exported 2 seats, 3 turns, 6 messages" in plain(result.output)
+    document = json.loads(out.read_text())
+    assert document["format"] == "agent-teams-session/1"
+    assert document["execution_id"] == ROOT and document["team"] == {"id": TEAM, "version": "0.0.1"} and document["state"] == "ended"
+    coder, reviewer = document["seats"]
+    assert (coder["id"], coder["agent"], coder["address"]) == ("coder", "shield-mvp-claude-code", f"{CODER_AGENT}:sess-coder")
+    # The live one read from its runtime, the ended one from ai-agents: each the runtime's export.
+    assert coder["conversation"] == world.conversations[f"{CODER_AGENT}:sess-coder"]
+    assert reviewer["conversation"] == world.conversations[f"{REVIEWER_AGENT}:sess-reviewer"]
 
 
 def test_export_refuses_a_run_whose_seat_kept_no_session(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -391,25 +491,21 @@ def test_export_refuses_a_run_whose_seat_kept_no_session(world: World, monkeypat
 
 
 def test_import_makes_a_new_paused_team_session_whose_seats_are_new_sessions(world: World, tmp_path: Path) -> None:
-    out = tmp_path / "run.team-session.jsonl"
+    out = tmp_path / "run.team-session.json"
     assert invoke("export", ROOT, "--out", str(out)).exit_code == 0
-    result = invoke("import", str(out), "-o", "json")
+    result = invoke("import", str(out), "--runtime", RUNTIME, "-o", "json")
     assert result.exit_code == 0, result.output
     row = json.loads(plain(result.stdout))
     assert row["state"] == "paused" and row["team"]["id"] == TEAM
     assert row["lineage"]["forked_from"] is None and row["lineage"]["imported_from"]["digest"].startswith("sha256:")
     assert [one["id"] for one in row["seats"]] == ["coder", "reviewer"]
-    assert [one["imported_from"] for one in row["seats"]] == ["sess-coder", "sess-reviewer"]
+    assert [one["imported_from"] for one in row["seats"]] == [f"{CODER_AGENT}:sess-coder", f"{REVIEWER_AGENT}:sess-reviewer"]
+    # Each seat's conversation imported onto the runtime's agent of its agentspec, under a new uid.
+    imported = {one["address"]: one for one in world.recorded["imported"]}
+    assert set(imported) == {one["address"] for one in row["seats"]}
+    assert row["seats"][0]["address"].startswith(f"{CODER_AGENT}:") and row["seats"][1]["address"].startswith(f"{REVIEWER_AGENT}:")
     assert all(one["session_uid"] not in ("sess-coder", "sess-reviewer") for one in row["seats"])
-    # Each seat's session written to the record as a new one, the importer its author, imported and paused.
-    written = {one["session_uid"]: one for one in world.recorded["written"]}
-    assert set(written) == {one["session_uid"] for one in row["seats"]}
-    coder = written[row["seats"][0]["session_uid"]]
-    kinds = [entry["kind"] for entry in coder["entries"]]
-    assert kinds[0] == "session" and kinds[-2:] == ["imported", "paused"] and kinds.count("turn") == 2
-    assert coder["entries"][0]["payload"]["lineage"]["imported_from"]["digest"] == row["lineage"]["imported_from"]["digest"]
-    assert coder["entries"][0]["payload"]["runs_on"] == {"kind": "team_run", "execution_id": "", "seat": "coder"}
-    assert coder["entries"][-2]["payload"]["source_uid"] == "sess-coder"
+    assert len(imported[row["seats"][0]["address"]]["messages"]) == 4
     assert TeamSessionStore().get(row["execution_id"])["state"] == "paused"
     # Resumed: a new root carrying the seats' sessions, through the control plane's
     # `executions.from-session` (decision U); the file then names the run.
@@ -427,20 +523,25 @@ def test_import_makes_a_new_paused_team_session_whose_seats_are_new_sessions(wor
     assert again.exit_code != 0 and "already runs as exec_new_run" in plain(again.output)
 
 
-def test_import_refuses_an_unknown_team_and_a_file_that_is_one_session(world: World, tmp_path: Path) -> None:
-    out = tmp_path / "run.team-session.jsonl"
+def test_import_refuses_an_unknown_team_a_single_session_a_stopped_runtime_and_an_agent_it_lacks(world: World, tmp_path: Path) -> None:
+    out = tmp_path / "run.team-session.json"
     assert invoke("export", ROOT, "--out", str(out)).exit_code == 0
-    lines = out.read_text().splitlines()
-    head = json.loads(lines[0])
-    head["team"]["id"] = "no-such-team"
-    (tmp_path / "unknown.jsonl").write_text("\n".join([json.dumps(head), *lines[1:]]) + "\n")
-    unknown = invoke("import", str(tmp_path / "unknown.jsonl"))
+    document = json.loads(out.read_text())
+    (tmp_path / "unknown.json").write_text(json.dumps({**document, "team": {"id": "no-such-team", "version": "1"}}))
+    unknown = invoke("import", str(tmp_path / "unknown.json"), "--runtime", RUNTIME)
     assert unknown.exit_code != 0 and "No team 'no-such-team' is catalogued" in plain(unknown.output)
-    (tmp_path / "one.jsonl").write_text("\n".join(lines[1:]) + "\n")
-    one = invoke("import", str(tmp_path / "one.jsonl"))
-    assert one.exit_code != 0 and "import it with `agent sessions import`" in plain(one.output)
-    missing = invoke("import", str(tmp_path / "none.jsonl"))
+    (tmp_path / "one.json").write_text(json.dumps(document["seats"][0]["conversation"]))
+    one = invoke("import", str(tmp_path / "one.json"), "--runtime", RUNTIME)
+    assert one.exit_code != 0 and "import it with `agent sessions import`" in " ".join(plain(one.output).split())
+    missing = invoke("import", str(tmp_path / "none.json"), "--runtime", RUNTIME)
     assert missing.exit_code != 0 and "There is no file" in plain(missing.output)
+    stopped = invoke("import", str(out), "--runtime", "rt-gone")
+    assert stopped.exit_code != 0 and "Runtime rt-gone is not running" in plain(stopped.output)
+    world.runtime_agents = world.runtime_agents[:1]
+    lacking = invoke("import", str(out), "--runtime", RUNTIME)
+    assert lacking.exit_code != 0
+    assert f"Runtime {RUNTIME} serves no agent for the seat reviewer (shield-mvp-codex)" in " ".join(plain(lacking.output).split())
+    assert world.recorded["imported"] == []
 
 
 # --- the local stores (--local) --------------------------------------------------------------
@@ -450,7 +551,7 @@ def test_the_local_verbs_read_a_self_hosted_servers_files(world: World) -> None:
     store, teams = FileSessionStore(), TeamSessionStore()
     store.append("local-coder", _entries("local-coder", 2), app_uid=f"team:{TEAM}", opened_by="me")
     teams.put({"execution_id": "run-local-1", "team": {"id": TEAM, "version": "0.0.1"}, "owner": {"uid": "me"}, "state": "open", "title": "", "seats": [{"id": "coder", "session_uid": "local-coder", "agent": "a", "harness": "claude-code"}], "lineage": {"forked_from": None, "imported_from": None}, "started_at": NOW})
-    listed = json.loads(plain(invoke("list", "--local", "-o", "json").stdout))["sessions"]
+    listed = json.loads(plain(invoke("ls", "--local", "-o", "json").stdout))["sessions"]
     assert [one["execution_id"] for one in listed] == ["run-local-1"] and listed[0]["seats"][0]["turns"] == 2
     cloned = json.loads(plain(invoke("clone", "run-local-1", "--local", "-o", "json").stdout))
     assert cloned["state"] == "paused" and cloned["seats"][0]["cloned_from"] == {"uid": "local-coder", "at_turn": 2}

@@ -42,7 +42,7 @@ class FakeRelay:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         call = json.loads(request.content)
         self.calls.append((str(request.url), request.headers.get("authorization", ""), call))
-        prefix = f"{BASE}/api/ai-agents/v1/apps/deployments/{DEPLOYMENT}/agentcore/a2a/sessions/"
+        prefix = f"{BASE}/api/ai-agents/v1/agents/deployments/{DEPLOYMENT}/agentcore/a2a/sessions/"
         assert str(request.url).startswith(prefix), request.url
         if call["method"] == "message/send":
             message = call["params"]["message"]
@@ -140,7 +140,17 @@ async def test_an_agentcore_seat_needs_datalayer_and_names_only_its_deployment(
     with pytest.raises(
         RuntimeError, match="DATALAYER_AI_AGENTS_URL and DATALAYER_API_KEY are both set"
     ):
-        await run("research", {"session": {"uid": "01K9SEATSESSION000000000000"}})
+        await run("research", {"session": {"uid": "01K9SEATSESS0N000000000000"}})
+
+
+async def test_an_agentcore_seats_session_is_a_ulid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATALAYER_API_KEY", KEY)
+    monkeypatch.setenv("DATALAYER_AI_AGENTS_URL", BASE)
+    run = runner_module.a2a_run_factory(make_member("researcher", agentcore_deployment=DEPLOYMENT))
+    # A run's execution id, or a session opened before uids were ULIDs, is refused before any call.
+    for uid in ("exec_4f2a9c1d", "0123456789abcdef0123456789abcdef"):
+        with pytest.raises(RuntimeError, match="is not a ULID"):
+            await run("research", {"session": {"uid": uid}})
 
 
 async def test_a_remote_task_that_ends_failed_fails_the_seat(
@@ -181,4 +191,4 @@ async def test_a_remote_task_that_ends_failed_fails_the_seat(
     )
     run = runner_module.a2a_run_factory(make_member("researcher", agentcore_deployment=DEPLOYMENT))
     with pytest.raises(RuntimeError, match=r"ended failed: No model\."):
-        await run("research", {"session": {"uid": "01K9SEATSESSION000000000000"}})
+        await run("research", {"session": {"uid": "01K9SEATSESS0N000000000000"}})
