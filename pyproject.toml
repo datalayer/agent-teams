@@ -44,11 +44,12 @@ agent-teams = "agent_teams.reactor_extension:plugin"
 [project.entry-points."datalayer.reactor.cli"]
 agent-teams = "agent_teams.reactor_extension:plugin"
 
-# The `agent` CLI of agent-runtimes discovers command groups through this group:
-# installing agent-teams beside it is what makes `agent teams` exist, the same
-# application the `agent-teams` executable runs.
-[project.entry-points."agent_runtimes.cli"]
-teams = "agent_teams.cli:app"
+# The `agent` CLI of agent-runtimes reads this group (as `agent ready` and
+# `agent server` come from agent-ready and agent-server): installing agent-teams
+# beside it is what makes `agent teams` exist, the same application the
+# `agent-teams` executable runs.
+[project.entry-points."agent.cli"]
+agent-teams = "agent_teams.reactor_extension:agent_plugin"
 
 # The run's contribution points and what agent-teams contributes to them
 # (`teams.member.runner`, `teams.session.orchestration`), discovered by a

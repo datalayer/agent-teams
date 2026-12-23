@@ -65,6 +65,20 @@ class TestCLIHelp:
         plugin()[1].provide_cli(host)
         assert help_style_violations(host) == []
 
+    def test_the_agent_cli_gets_it_as_teams(self):
+        # `agent teams …` is the `agent-teams` program: the `agent.cli` entry point's plugin adds the same
+        # application under `teams`.
+        import typer
+
+        from agent_teams.reactor_extension import agent_plugin
+
+        host = typer.Typer(name="agent")
+        host.command("other", help="Do the other thing.")(lambda: None)
+        agent_plugin()[1].provide_cli(host)
+        result = runner.invoke(host, ["teams", "--help"])
+        assert result.exit_code == 0
+        assert "server" in plain(result.stdout)
+
     def test_server_help(self):
         result = runner.invoke(app, ["server", "--help"])
         assert result.exit_code == 0

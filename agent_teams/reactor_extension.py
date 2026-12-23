@@ -52,16 +52,24 @@ manifest = PluginManifest(
 
 
 class AgentTeamsCliExtension:
-    """The plugin: registers the `agent-teams` group into the host CLI."""
+    """The plugin: registers the agent-teams group into the host CLI, under the name it is given."""
+
+    def __init__(self, name: str = "agent-teams") -> None:
+        self._name = name
 
     def provide_cli(self, cli: typer.Typer) -> None:
         # Imported here, not at the top: the host loads every extension's
         # manifest at start-up, and only the ones it keeps need their commands.
         from agent_teams.cli import app
 
-        cli.add_typer(app)
+        cli.add_typer(app, name=self._name)
 
 
 def plugin() -> tuple[PluginManifest, AgentTeamsCliExtension]:
-    """What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to."""
+    """What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to: `datalayer agent-teams …`."""
     return manifest, AgentTeamsCliExtension()
+
+
+def agent_plugin() -> tuple[PluginManifest, AgentTeamsCliExtension]:
+    """What the `agent.cli` entry point resolves to: `agent teams …`, the same application as `agent-teams`."""
+    return manifest, AgentTeamsCliExtension("teams")
