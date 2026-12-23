@@ -29,7 +29,7 @@ needs ``agent-teams[demo]``)::
 
 A self-hosted agent-teams server, and the teams it holds::
 
-    agent-teams serve --port 8765
+    agent-teams server --port 8765
     agent-teams local create team.yaml
     agent-teams local ls
     agent-teams local status <team-id>
@@ -57,7 +57,7 @@ app = Typer(
     help=(
         "Agent teams: the catalogued teams run on Datalayer — list, show, start one, "
         "follow, steer, pause, resume, cancel or terminate a run — and `local`, the teams "
-        "of a self-hosted agent-teams server (`agent-teams serve`)."
+        "of a self-hosted agent-teams server (`agent-teams server`)."
     ),
     # What a listing of this group among others shows (`datalayer --help`):
     # one line; the sentence above is this group's own `--help`.
@@ -65,7 +65,7 @@ app = Typer(
     no_args_is_help=True,
 )
 
-#: The teams a self-hosted server holds (`agent-teams serve`). Under their own
+#: The teams a self-hosted server holds (`agent-teams server`). Under their own
 #: group since the platform's commands took the top level: five of the names —
 #: list, status, start, pause, resume — are the same words for other things.
 local_app = typer.Typer(
@@ -107,7 +107,7 @@ def _print_json(data) -> None:
 # ---------------------------------------------------------------------------
 
 @app.command()
-def serve(
+def server(
     host: str = typer.Option("0.0.0.0", help="Bind address"),
     port: int = typer.Option(8765, help="Port number"),
     reload: bool = typer.Option(False, help="Enable auto-reload for development"),

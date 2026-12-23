@@ -26,7 +26,7 @@ result; the run carries that uid to the seat's next task and the commands read
 the session by it — an open or paused one from Runtimes
 (`GET /api/runtimes/v1/sessions/{uid}`: its address, agent, runtime, title and
 turns), an ended one from the conversations ai-agents keeps. The control plane
-keeps no copy. On a self-hosted server (`agent-teams serve`), the seats'
+keeps no copy. On a self-hosted server (`agent-teams server`), the seats'
 sessions are files under `~/.datalayer/sessions/<uid>/entries.jsonl` — the
 same root `agent sessions` reads — and the run is one file under
 `~/.datalayer/teams/sessions/`.

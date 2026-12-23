@@ -10,7 +10,7 @@ Agent Teams has a command-line interface built with
 - **teams on Datalayer** — the catalogued teams, run on the platform's
   orchestration control plane: list and show them, start one on a goal, follow
   its run seat by seat, steer, pause, resume, cancel or terminate it;
-- **a self-hosted server's teams** — the teams an `agent-teams serve` server
+- **a self-hosted server's teams** — the teams an `agent-teams server` server
   holds, under `agent-teams local`.
 
 ## Installation
@@ -20,7 +20,7 @@ pip install "agent-teams[datalayer]"
 ```
 
 The `datalayer` extra brings Datalayer core, which the commands for teams on
-Datalayer run on; without it, only `serve` and `local` are there. The entry
+Datalayer run on; without it, only `server` and `local` are there. The entry
 point is `agent-teams`:
 
 ```bash
@@ -141,16 +141,16 @@ datalayer agent-teams demo stop
 
 ## A self-hosted server
 
-The commands for a self-hosted agent-teams server — `serve` it, then create,
+The commands for a self-hosted agent-teams server — start it with `server`, then create,
 start and task the teams it holds — talk to its REST API. Everything but
-`serve` is under `local`.
+`server` is under `local`.
 
-### `serve`
+### `server`
 
 Start the Agent Teams API server.
 
 ```bash
-agent-teams serve [OPTIONS]
+agent-teams server [OPTIONS]
 ```
 
 | Option | Default | Description |
@@ -162,7 +162,7 @@ agent-teams serve [OPTIONS]
 **Example:**
 
 ```bash
-agent-teams serve --port 9000 --reload
+agent-teams server --port 9000 --reload
 ```
 
 ---
@@ -338,7 +338,7 @@ agent-teams local events TEAM_ID [OPTIONS]
 
 ```bash
 # 1. Start the server
-agent-teams serve &
+agent-teams server &
 
 # 2. Create a team
 agent-teams local create team.yaml
