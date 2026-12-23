@@ -6,6 +6,12 @@
 
 # Changelog
 
+## 1.1.7
+
+- **`agent teams`:** the `agent` CLI of agent-runtimes gets this program as `agent teams …` through its `agent.cli` plugin group (`agent_plugin`), the same application as `agent-teams`.
+- **`agent-teams server`, not `serve`:** the API server's command; `serve` is no command and has no alias.
+- **Listing commands are `ls`**, the commands and options list alphabetically (reactor's Typer), the Accountant by its plain id (`accountant`), an AgentCore seat asked at the relay's `/agents` route on a ULID session, and a team's seats read as sessions of agents on runtimes.
+
 ## 1.1.6
 
 - **agent-runtimes 1.8.0's names**: the demo team launches through `agent_runtimes.agent` (was `agent_runtimes.loop`), and the docs, help and errors name the `agent` CLI (`agent apps run`, `agent sessions list|import`). The `demo` extra requires `agent-runtimes>=1.8.0`.
