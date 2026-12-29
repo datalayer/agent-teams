@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 1.1.8
+
+- **Faster `agent --help`:** the plugin lists `agent teams` (and `datalayer agent-teams`) by its name and line through the reactor's `add_lazy_typer`; `agent_teams.cli` is imported when one of its commands runs. `import agent_teams` imports each public name from its module when first used. Needs `datalayer_reactor>=1.5.12`.
+
 ## 1.1.7
 
 - **`agent teams`:** the `agent` CLI of agent-runtimes gets this program as `agent teams …` through its `agent.cli` plugin group (`agent_plugin`), the same application as `agent-teams`.
