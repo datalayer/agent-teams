@@ -340,7 +340,7 @@ def test_it_is_a_reactor_extension_of_the_datalayer_cli() -> None:
 
     import typer
 
-    from agent_teams.reactor_extension import manifest, plugin
+    from agent_teams.reactor_extension import LINE, manifest, plugin
 
     for group in ("datalayer.cli", "datalayer.reactor.cli"):
         advertised = {entry.name: entry.value for entry in entry_points(group=group)}
@@ -349,8 +349,30 @@ def test_it_is_a_reactor_extension_of_the_datalayer_cli() -> None:
     assert announced is manifest and manifest.name == "agent-teams"
     host = typer.Typer()
     extension.provide_cli(host)
-    assert [group.typer_instance for group in host.registered_groups] == [app]
+    listed = runner.invoke(host, ["--help"])
+    assert listed.exit_code == 0
+    assert LINE == app.info.short_help and LINE in plain(listed.stdout)
     helped = runner.invoke(host, ["agent-teams", "--help"])
     assert helped.exit_code == 0
     for command in ("start", "runs", "status", "monitor", "terminate", "local"):
         assert command in plain(helped.stdout)
+
+
+def test_the_plugin_lists_its_group_without_importing_it() -> None:
+    """`agent --help` and `datalayer --help` list the group from its name and
+    line: neither `agent_teams.cli` nor the package's own modules are imported."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, typer\n"
+        "from typer.testing import CliRunner\n"
+        "from agent_teams.reactor_extension import agent_plugin\n"
+        "host = typer.Typer()\n"
+        "host.command('own')(lambda: None)\n"
+        "agent_plugin()[1].provide_cli(host)\n"
+        "assert CliRunner().invoke(host, ['--help']).exit_code == 0\n"
+        "print(sorted(name for name in ('agent_teams.cli', 'agent_teams.types', 'pydantic') if name in sys.modules))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]"
