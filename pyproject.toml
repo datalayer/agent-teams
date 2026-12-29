@@ -155,6 +155,9 @@ filterwarnings = [
   "module:make_current is deprecated:DeprecationWarning",
   "module:clear_current is deprecated:DeprecationWarning",
   "module:Jupyter is migrating its paths to use standard platformdirs:DeprecationWarning",
+  # FastAPI's telemetry imports `opentelemetry._logs`, deprecated since
+  # opentelemetry 1.46; raised where a test first imports FastAPI.
+  "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
 ]
 
 [tool.mypy]
