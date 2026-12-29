@@ -161,11 +161,13 @@ _A2A_APP_EXPORTS: dict[str, str] = {
 
 
 def _importable(names: dict[str, str]) -> bool:
+    """Whether every name of an optional group is there: `.a2a` imports without
+    fasta2a (it catches its own optional imports), so the module alone says nothing."""
     try:
-        import_module(next(iter(names.values())), __name__)
+        modules = {module: import_module(module, __name__) for module in set(names.values())}
     except ImportError:
         return False
-    return True
+    return all(hasattr(modules[module], name) for name, module in names.items())
 
 
 def __getattr__(name: str) -> Any:
