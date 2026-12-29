@@ -69,3 +69,20 @@ def test_app_module_has_no_module_level_app() -> None:
     import agent_teams.app
 
     assert not hasattr(agent_teams.app, "app")
+
+
+def test_a_wildcard_import_lists_only_names_that_are_there(monkeypatch) -> None:
+    """`.a2a` imports without fasta2a: an optional name it lacks is not in `__all__`."""
+    import importlib
+
+    import agent_teams
+
+    a2a = importlib.import_module("agent_teams.a2a")
+    monkeypatch.delattr(a2a, "A2AChannel", raising=False)
+    monkeypatch.delitem(agent_teams.__dict__, "__all__", raising=False)
+    listed = agent_teams.__all__
+    assert "A2AChannel" not in listed and "A2ATeamApp" not in listed
+    namespace: dict = {}
+    exec("from agent_teams import *", namespace)
+    assert all(name in namespace for name in listed)
+    monkeypatch.delitem(agent_teams.__dict__, "__all__", raising=False)

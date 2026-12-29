@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 1.1.9
+
+- **`from agent_teams import *` on a core-only install:** `agent_teams.a2a` imports without fasta2a (it catches its own optional imports), so `__all__` listed names it did not have, such as `A2AChannel`, and the wildcard import raised AttributeError. An optional group is listed only when every one of its names is there. Needs `datalayer_reactor>=1.5.13`.
+
 ## 1.1.8
 
 - **Faster `agent --help`:** the plugin lists `agent teams` (and `datalayer agent-teams`) by its name and line through the reactor's `add_lazy_typer`; `agent_teams.cli` is imported when one of its commands runs. `import agent_teams` imports each public name from its module when first used. Needs `datalayer_reactor>=1.5.12`.
