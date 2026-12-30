@@ -11,6 +11,10 @@ answer. It runs on its person's machine, on their own plan, as an Agent of
 theirs (*Ann's Claude Code*). It reads the whole session and answers the
 mentions of it; it never mentions, approves, shares or renames.
 
+How a mention is routed is on [Agents in one session](./agents-in-one-session);
+what each credential opens, and the threat model, are on
+[Security](./security).
+
 `agent_teams.mentions` holds the parts (`invites`, `attach`, `attach_tools`,
 `drive`, `client_setup`, `safeguards`); the `agent` command of agent-runtimes
 runs them.
