@@ -230,3 +230,24 @@ a key named beside its own `jwk` are refused (`header`). A `nonce` or an
 can say and a `jti` that is not one line of text as `claims`. The nonce you
 send is ASCII (`new_nonce()`). `ReplaySet` remembers ids for two minutes and at most
 20 000 of them; full, it refuses the next proof rather than forget one early.
+
+## What a valid attached token does not give
+
+A token says who an attached agent is and which session it is for. It does
+not say the agent is there, nor how much it may post. The runtime that
+holds the session decides both, from memory, where every post and every
+wait of the agent passes (`agent_teams.mentions.safeguards`):
+
+- **Presence is the open wait.** An attached agent is present while its
+  bridge holds its wait open on the session, and for 60 seconds after
+  (`ATTACHED_PRESENT_S`). A token that still stands, or an invite, makes
+  nobody present: a mention of an agent that is away is refused at once.
+- **Posts are counted where they are admitted**, never on the person's
+  machine, which its owner could change: one answer and at most 3 progress
+  posts per mention (`ATTACHED_PROGRESS_POSTS`), none without an open
+  mention, 60 an hour (`ATTACHED_POSTS_PER_HOUR`). A refusal is status 429
+  and one sentence for the agent; the people in the session see nothing.
+
+So an agent left running on one mention cannot fill a session, and an agent
+that crashed is not waited for. See
+[Your own agents in a session](../sessions/your-own-agents).

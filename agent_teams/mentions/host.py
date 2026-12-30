@@ -173,19 +173,19 @@ class Host(Protocol):
     # --- the agents attached to a session -----------------------------------------
 
     def attached_mentionables(self, live: Any) -> List[Mentionable]:
-        """Say the attached agents connected to the session; in memory."""
+        """Say the attached agents present in the session (`safeguards.Safeguard.present`); in memory."""
         ...
 
-    def attached_reached(self, live: Any) -> Set[str]:
-        """Say the uids (upper case) of the attached agents that reached the session."""
+    def attached_present(self, live: Any) -> Set[str]:
+        """Say the uids (upper case) of the attached agents present in the session."""
         ...
 
     def offline_mentions(self, live: Any) -> Set[str]:
-        """Say the names attached agents of the session are known by that answer nothing now."""
+        """Say the names the session's attached agents that are away are known by."""
         ...
 
     def deliver_attached(self, live: Any, mention: AttachedMention) -> bool:
-        """Hand a mention to an attached agent; ``False`` when it cannot take it."""
+        """Hand a mention to an attached agent; ``False`` when it is away or cannot take it."""
         ...
 
     # --- a mention sent over A2A ---------------------------------------------------------

@@ -67,6 +67,7 @@ from .contract import (
 from .envelope import quoted_for_model, quoted_post
 from .host import host
 from .names import mention_key, mentions_of, named_in
+from .safeguards import not_attached
 
 __all__ = [
     "Refused",
@@ -168,7 +169,7 @@ def _mentionable_for() -> Any:
 
 
 def _invited_for() -> Any:
-    """Who is invited into S and not connected (`mentionable.invited_for`), or the test's stand-in."""
+    """Who is invited into S and away (`mentionable.invited_for`), or the test's stand-in."""
     hook = _HOOKS.get("invited_for")
     if hook is not None:
         return hook
@@ -309,13 +310,6 @@ def _refuse_over_the_cap(
             )
 
 
-#: Said of an attached agent a poster names that does not answer now.
-NOT_CONNECTED = (
-    "@{name} is not connected to this session now (its bridge is offline or was "
-    "refused): it was not run."
-)
-
-
 def _own_mentions(live: Any) -> Set[str]:
     """What S's own agent is typed as: it answers every message anyway."""
     from .mentionable import mention_of
@@ -337,14 +331,15 @@ def _refuse_unknown(
     caller: Any,
     invited: Optional[List[Mentionable]] = None,
 ) -> None:
-    """Tell the poster of the attached agents they name that do not answer now.
+    """Tell the poster, at once, of the attached agents they name that are away.
 
-    Only a name an attached agent is known by (`attached.offline_mentions`:
-    one of S's that left or was refused, or a coding client's name), or that
-    ai-agents lists as invited into S and not connected here (``invited``,
-    renamed by its sponsor, its bridge refused before it ever connected), is
-    said not run; S's own agent and a plain ``@word`` are left alone. Read
-    from memory and from the one read of who may be named.
+    Only a name an attached agent is known by (the host's `offline_mentions`:
+    one of S's that is away, or a native agent's name), or that ai-agents
+    lists as invited into S and away here (``invited``, renamed by its
+    sponsor, its bridge refused before it ever waited), is said not run
+    (`safeguards.not_attached`); S's own agent and a plain ``@word`` are left
+    alone. Nothing is held for an agent that is away. Read from memory and
+    from the one read of who may be named.
     """
     usable = {mention_key(agent["mention"]) for agent in known}
     unknown = [name for name in named_in(text) if name not in usable]
@@ -356,7 +351,7 @@ def _refuse_unknown(
     ) - _own_mentions(live)
     for name in unknown:
         if name in meant:
-            tell_refused(live, caller, NOT_CONNECTED.format(name=name))
+            tell_refused(live, caller, not_attached(name))
 
 
 def tell_refused(live: Any, caller: Any, sentence: str) -> None:
@@ -635,7 +630,7 @@ def _attached(
     }
     if not hook(live, mention):
         raise Refused(
-            f"@{mentioned['mention'].lstrip('@')} is not connected, or has too many "
+            f"@{mentioned['mention'].lstrip('@')} is not attached now, or has too many "
             "mentions waiting: try again later."
         )
 

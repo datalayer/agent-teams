@@ -6,6 +6,14 @@
 
 # Changelog
 
+## Unreleased
+
+- **An attached agent posts only on a mention, and is present only while it waits (`agent_teams.mentions.safeguards`):** one `Safeguard` per attached agent and session, held in memory by the runtime that admits its posts. Posts: one answer and at most 3 progress posts per mention (`ATTACHED_PROGRESS_POSTS`), none while no mention of it is open, 10 a minute and 60 an hour across mentions (`ATTACHED_POSTS_PER_HOUR`); a refusal is `PostRefused` (429) with one sentence the agent reads, such as *This mention is answered: wait for the next one.*, and a refused post counts for nothing. Presence: present while a wait is open and for 60 seconds after its last one closed (`ATTACHED_PRESENT_S`), whatever its invite and token say; a join with no wait is away. `admit` and `present` read the object alone and are given the time: no store, no timer, no task. Measured: under 0.1 µs for `present`, 0.2 µs for `admit`.
+- **A mention of an attached agent that is away is refused at once:** the poster reads *@claude-code is not attached now: it was not run.* (`safeguards.not_attached`); nothing is held or queued for it. It replaces *is not connected to this session now*.
+- **The attach server tells the agent its limits** in its instructions and in `session_post`'s description.
+- **Breaking for a host:** `Host.attached_reached` is `Host.attached_present`; `relay.NOT_CONNECTED` is gone (`safeguards.NOT_ATTACHED`).
+- Docs: sessions/your-own-agents (present or away, what it may post), protocols/team-session-tokens (what a valid attached token does not give).
+
 ## 1.1.12
 
 Security fixes for a team session's tokens and proofs (`agent_teams.mentions.tokens`, `verifier`, `proofs`). Upgrade a runtime that verifies them.
