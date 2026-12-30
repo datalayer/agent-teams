@@ -180,17 +180,17 @@ async def _listed(live: Any, caller: Any) -> List[Mentionable]:
 
 
 #: How ai-agents marks an agent invited into the session (``reach``): never
-#: run, only told not connected when it does not answer here (`invited_for`).
+#: run, only told away when it is not present here (`invited_for`).
 INVITED = "invited"
 
 
 async def invited_for(live: Any, caller: Any) -> List[Mentionable]:
     """
-    The agents invited into a session that are not connected to it now.
+    The agents invited into a session that are away from it now.
 
     Read from the answer `mentionable_for` read (ai-agents' rows marked
     ``reach: "invited"``, held `LISTED_SECONDS`): nothing more is asked. One
-    whose agent the session's ledger holds reached is left out: it answers.
+    whose agent the session's ledger holds present is left out: it answers.
 
     Parameters
     ----------
@@ -206,12 +206,12 @@ async def invited_for(live: Any, caller: Any) -> List[Mentionable]:
     """
     if getattr(caller, "kind", "") not in ("person", "local"):
         return []
-    reached = host().attached_reached(live)
+    present = host().attached_present(live)
     return [
         row
         for row in await _listed(live, caller)
         if row.get("reach") == INVITED
-        and str(row.get("agent_uid") or "").upper() not in reached
+        and str(row.get("agent_uid") or "").upper() not in present
     ]
 
 

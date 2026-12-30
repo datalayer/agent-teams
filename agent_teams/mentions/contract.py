@@ -64,9 +64,10 @@ its `client` and `sponsor`, and trigger nothing: it never mentions, approves
 or shares. Its inference is on its sponsor's own plan.
 
 - the kinds (`ATTACHED`, `Reach`, `Client`), the limits and deadlines
-  (`MENTION_DEADLINE_S`, `QUEUED_MENTIONS`, `ATTACHED_POSTS_PER_MINUTE`,
+  (`MENTION_DEADLINE_S`, `QUEUED_MENTIONS`, `ATTACHED_PROGRESS_POSTS`,
+  `ATTACHED_POSTS_PER_MINUTE`, `ATTACHED_POSTS_PER_HOUR`, `ATTACHED_PRESENT_S`,
   `READ_ROWS`, `INVITE_HOURS`, `INVITE_MAX_HOURS`, `INVITE_CODE_S`,
-  `ATTACHED_TOKEN_S`);
+  `ATTACHED_TOKEN_S`), held to by `mentions.safeguards`;
 - the shapes (`Sponsor`, `AttachedMention`, `SessionInvite`,
   `AttachedGrant`) and the builder `attached_author`;
 - the signature the relay calls (`DeliverAttached`) and the op (`MENTION_OP`).
@@ -106,7 +107,10 @@ __all__ = [
     "reader_key",
     "turn_key",
     "ATTACHED",
+    "ATTACHED_POSTS_PER_HOUR",
     "ATTACHED_POSTS_PER_MINUTE",
+    "ATTACHED_PRESENT_S",
+    "ATTACHED_PROGRESS_POSTS",
     "ATTACHED_TOKEN_S",
     "CLIENTS",
     "INVITE_CODE_S",
@@ -216,8 +220,14 @@ MENTION_DEADLINE_S = 600
 #: The mentions waiting for one attached agent behind the one it works on;
 #: more are refused in a sentence.
 QUEUED_MENTIONS = 3
+#: The progress posts an attached agent makes on one mention, beside its one answer.
+ATTACHED_PROGRESS_POSTS = 3
 #: The posts an attached agent makes in a session per minute at most.
 ATTACHED_POSTS_PER_MINUTE = 10
+#: The posts an attached agent makes in a session per hour at most.
+ATTACHED_POSTS_PER_HOUR = 60
+#: How long an attached agent stays present after its last wait closed, in seconds.
+ATTACHED_PRESENT_S = 60
 #: The messages one read of the session answers an attached agent at most.
 READ_ROWS = 50
 #: How long an invite stands by default, and at most.
@@ -647,7 +657,7 @@ class DeliverAttached(Protocol):
     def __call__(self, live: Any, mention: AttachedMention) -> bool:
         """Send it on the agent's own connection, or queue it behind the one it works on.
 
-        ``False`` when the agent is not connected or `QUEUED_MENTIONS` wait already:
+        ``False`` when the agent is away or `QUEUED_MENTIONS` wait already:
         the relay then tells the poster in a sentence.
         """
         ...

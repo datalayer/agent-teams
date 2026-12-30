@@ -106,7 +106,7 @@ class StandInHost:
     def attached_mentionables(self, live: Any) -> list[dict[str, Any]]:
         return [dict(row) for row in self.attached]
 
-    def attached_reached(self, live: Any) -> set[str]:
+    def attached_present(self, live: Any) -> set[str]:
         return set(self.reached)
 
     def offline_mentions(self, live: Any) -> set[str]:

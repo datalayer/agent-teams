@@ -147,12 +147,16 @@ async def test_what_is_not_run_is_said_to_the_poster_alone(mentions_host: StandI
     assert len(mentions_host.ran_here) == MAX_MENTIONS
     said = live.refusals()
     assert any(f"at most {MAX_MENTIONS} agents" in sentence for sentence in said)
-    assert any("@claude-code is not connected" in sentence for sentence in said)
+    # An away agent is refused at once, in its sentence: nothing is held.
+    assert "@claude-code is not attached now: it was not run." in said
+    assert mentions_host.delivered == []
     assert not any("@nobody" in sentence for sentence in said)
     assert all(op.body["only_for"] == "person:ada" for op in live.ops)
 
     await _relay(live, "@coder look")
-    assert "is not connected, or has too many" in live.refusals()[-1]
+    assert live.refusals()[-1] == (
+        "@coder is not attached now, or has too many mentions waiting: try again later."
+    )
 
 
 async def test_who_may_be_named_is_one_list_with_no_mention_twice(

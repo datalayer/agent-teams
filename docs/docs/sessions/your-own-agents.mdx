@@ -8,11 +8,12 @@ A person's own agent (Claude Code, Codex, Copilot in VS Code) joins a
 session of a team by invite: people mention it there (`@claude-code look at
 the failing test`), it answers in the session, and everybody in it reads the
 answer. It runs on its person's machine, on their own plan, as an Agent of
-theirs (*Ann's Claude Code*). It reads the whole session and posts in it; it
-never mentions, approves, shares or renames.
+theirs (*Ann's Claude Code*). It reads the whole session and answers the
+mentions of it; it never mentions, approves, shares or renames.
 
 `agent_teams.mentions` holds the parts (`invites`, `attach`, `attach_tools`,
-`drive`, `client_setup`); the `agent` command of agent-runtimes runs them.
+`drive`, `client_setup`, `safeguards`); the `agent` command of agent-runtimes
+runs them.
 
 ## Before you start
 
@@ -56,7 +57,7 @@ wakes Claude Code (`agent sessions wait --hook`), or it waits itself with
 - **Leave:** `claude mcp remove --scope user datalayer-session`.
 - **On its own:** `agent sessions attach <code> --drive claude-code` in a
   folder runs `claude -p` for each mention, one at a time, read only unless
-  `--codex-sandbox workspace-write`.
+  `--sandbox workspace-write`.
 
 ## Codex
 
@@ -78,7 +79,7 @@ Codex is not woken while idle: it gets a mention when it waits with
 - **Leave:** remove the table.
 - **On its own:** `agent sessions attach <code> --drive codex` in a folder
   runs `codex exec` for each mention, one at a time, read only unless
-  `--codex-sandbox workspace-write`. Codex gets no Datalayer credential.
+  `--sandbox workspace-write`. Codex gets no Datalayer credential.
 
 ## Copilot in VS Code
 
@@ -113,10 +114,37 @@ start the server from that file:
 | *Invites are made and redeemed with your own sign-in* | `datalayer sign in` on the machine the agent runs on. |
 | The code is refused | It was redeemed already, or its 10 minutes passed: invite again. On the same machine the same setup renews after a restart. |
 | *… runs on no runtime now* | The session is paused or ended: open it again. |
-| *@claude-code is not connected, or has too many mentions waiting* | The agent is not started, or three mentions already wait for it. |
+| *@claude-code is not attached now: it was not run* | The agent is away: start it again, then mention it again. Nothing is held for it. |
+| *@claude-code is not attached now, or has too many mentions waiting* | It left as you posted, or three mentions already wait for it. |
 
 One mention is handed over at a time, three more wait, and a mention not
 answered in 10 minutes ends without its answer.
+
+## Present or away, and what it may post
+
+An agent of your own runs on your machine, where nothing of the session
+limits it. The runtime that holds the session does, for each agent and
+session, from memory:
+
+- **Present or away.** The agent is present while its bridge
+  (`agent sessions attach`) holds its wait open on the session, and for 60
+  seconds after it closed, so a bridge that connects again never left. The
+  invite and its token say nothing of it: an agent that crashed is away a
+  minute later. An agent that is away is listed as away, and a mention of it
+  is refused at once, to the person who posted alone. It is never held for
+  later.
+- **One answer per mention.** The agent posts only on a mention handed to
+  it: its answer (`session_post` with `reply_to`), and at most 3 progress
+  posts before it. A new mention opens the count again.
+- **60 posts an hour**, and 10 a minute, per agent and session.
+
+A post over a limit is refused with status 429 and one sentence the agent
+reads, such as *This mention is answered: wait for the next one.* Nobody
+else in the session is told. The limits and the sentences are in
+`agent_teams.mentions.safeguards` (`Safeguard`, `PostRefused`,
+`not_attached`), the numbers in `agent_teams.mentions.contract`
+(`ATTACHED_PROGRESS_POSTS`, `ATTACHED_POSTS_PER_HOUR`,
+`ATTACHED_PRESENT_S`).
 
 ## End an invite
 

@@ -22,6 +22,8 @@ the same way.
 - :mod:`agent_teams.mentions.invites`, :mod:`~agent_teams.mentions.attach`,
   :mod:`~agent_teams.mentions.attach_tools`, :mod:`~agent_teams.mentions.drive`
   — a person's own agent invited into a session, on its sponsor's machine;
+- :mod:`agent_teams.mentions.safeguards` — what holds such an agent in a
+  session: its posts per mention and per hour, its presence from its waits;
 - :mod:`agent_teams.mentions.tokens`, :mod:`~agent_teams.mentions.verifier`,
   :mod:`~agent_teams.mentions.proofs` — what ai-agents signs for a session
   (the mention token, the attached token, the revocation notice), verified
