@@ -34,7 +34,7 @@ still reads as it did when the merge was made. Where a file cannot be
 opened from its folder's descriptor (Windows), nothing is read or written:
 the setup is refused, and the invite prints what to add by hand.
 
-Nothing here calls a service: the invite's code is given.
+Nothing here calls a service: the session's address is given.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .invites import SERVER_NAME, client_configs
+from .invites import SERVER_NAME, attach_args, client_configs
 
 try:  # POSIX
     import fcntl
@@ -99,14 +99,14 @@ class SetupRefused(RuntimeError):
     """A client's config cannot be written safely: why, in a sentence."""
 
 
-def codex_block(code: str, program: str = "agent") -> str:
+def codex_block(address: str, program: str = "agent") -> str:
     """
     The session's table for ``~/.codex/config.toml``, as an invite prints it.
 
     Parameters
     ----------
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
 
@@ -115,18 +115,18 @@ def codex_block(code: str, program: str = "agent") -> str:
     str
         The table, without the comment naming the file, no trailing newline.
     """
-    said = client_configs(code, "codex", program)["Codex (config.toml)"]
+    said = client_configs(address, "codex", program)["Codex (config.toml)"]
     return "\n".join(line for line in said.split("\n") if not line.startswith("#"))
 
 
-def vscode_entry(code: str, program: str = "agent") -> Dict[str, Any]:
+def vscode_entry(address: str, program: str = "agent") -> Dict[str, Any]:
     """
     The session's entry for ``.vscode/mcp.json``, as an invite prints it.
 
     Parameters
     ----------
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
 
@@ -135,11 +135,11 @@ def vscode_entry(code: str, program: str = "agent") -> Dict[str, Any]:
     dict
         ``{type, command, args}``.
     """
-    said = client_configs(code, "copilot", program)["VS Code (.vscode/mcp.json)"]
+    said = client_configs(address, "copilot", program)["VS Code (.vscode/mcp.json)"]
     return dict(json.loads(said)["servers"][SERVER_NAME])
 
 
-def claude_code_commands(code: str, program: str = "agent") -> List[List[str]]:
+def claude_code_commands(address: str, program: str = "agent") -> List[List[str]]:
     """
     Claude Code's own commands that set the session's server, for the user.
 
@@ -149,8 +149,8 @@ def claude_code_commands(code: str, program: str = "agent") -> List[List[str]]:
 
     Parameters
     ----------
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
 
@@ -159,7 +159,7 @@ def claude_code_commands(code: str, program: str = "agent") -> List[List[str]]:
     list of list of str
         Two argument lists, run in order, without a shell.
     """
-    entry = vscode_entry(code, program)
+    entry = {**vscode_entry(address, program), "args": attach_args(address, "claude-code")}
     return [
         ["claude", "mcp", "remove", "--scope", "user", SERVER_NAME],
         [
@@ -197,7 +197,7 @@ def _line_ending(text: str, what: str) -> str:
     return "\r\n"
 
 
-def merged_codex(text: str, code: str, program: str = "agent") -> Tuple[str, str]:
+def merged_codex(text: str, address: str, program: str = "agent") -> Tuple[str, str]:
     """
     Codex's config with the session's table set, every other line kept.
 
@@ -205,8 +205,8 @@ def merged_codex(text: str, code: str, program: str = "agent") -> Tuple[str, str
     ----------
     text : str
         The file as it is; ``""`` for none.
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
 
@@ -224,7 +224,7 @@ def merged_codex(text: str, code: str, program: str = "agent") -> Tuple[str, str
     ending = _line_ending(text, "The Codex config")
     held = text.replace("\r\n", "\n")
     before = _parsed_toml(held, "The Codex config")
-    block = codex_block(code, program)
+    block = codex_block(address, program)
     said = _parsed_toml(block, "The session's table")
     lines = held.split("\n")
     start = end = -1
@@ -289,7 +289,7 @@ def merged_codex(text: str, code: str, program: str = "agent") -> Tuple[str, str
     return merged.replace("\n", ending), what
 
 
-def merged_vscode(text: str, code: str, program: str = "agent") -> Tuple[str, str]:
+def merged_vscode(text: str, address: str, program: str = "agent") -> Tuple[str, str]:
     """
     A folder's ``.vscode/mcp.json`` with the session's entry set, every other key kept.
 
@@ -297,8 +297,8 @@ def merged_vscode(text: str, code: str, program: str = "agent") -> Tuple[str, st
     ----------
     text : str
         The file as it is; ``""`` for none.
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
 
@@ -313,7 +313,7 @@ def merged_vscode(text: str, code: str, program: str = "agent") -> Tuple[str, st
         When the file is not plain JSON (comments), says a key twice, or is
         not an object of servers.
     """
-    entry = vscode_entry(code, program)
+    entry = vscode_entry(address, program)
     ending = _line_ending(text, "The mcp.json")
     if text.strip():
         try:
@@ -501,7 +501,7 @@ class Planned:
     was: str = ""
 
 
-def planned(client: str, code: str, program: str = "agent", *, cwd: Path, home: Path) -> Planned:
+def planned(client: str, address: str, program: str = "agent", *, cwd: Path, home: Path) -> Planned:
     """
     Read a client's config and say what its setup changes; nothing is written.
 
@@ -509,8 +509,8 @@ def planned(client: str, code: str, program: str = "agent", *, cwd: Path, home: 
     ----------
     client : str
         One of `SETUP_CLIENTS`.
-    code : str
-        The invite's code.
+    address : str
+        The session's address, ``<AGENT_ULID>:<SESSION_ULID>``.
     program : str
         The ``agent`` program, as it is run on this machine.
     cwd : Path
@@ -525,10 +525,10 @@ def planned(client: str, code: str, program: str = "agent", *, cwd: Path, home: 
     """
     path = setup_path(client, cwd=cwd, home=home)
     if path is None:
-        return Planned(client, None, "", ADDED, claude_code_commands(code, program))
+        return Planned(client, None, "", ADDED, claude_code_commands(address, program))
     text = _held(path)
     merge = merged_codex if client == "codex" else merged_vscode
-    merged, what = merge(text, code, program)
+    merged, what = merge(text, address, program)
     return Planned(client, path, merged, what, [], text)
 
 

@@ -4,7 +4,7 @@
 
 """The session's tools, served to a person's own agent over stdio MCP.
 
-``agent sessions attach <code>`` is the MCP server Claude Code, Codex or
+``agent sessions attach <address> --client <client>`` is the MCP server Claude Code, Codex or
 VS Code starts (`mentions.invites.client_configs`). It speaks MCP's stdio
 transport (one JSON-RPC message a line) and the handshake every one of them
 speaks (``initialize``, then ``notifications/initialized``), the one Claude

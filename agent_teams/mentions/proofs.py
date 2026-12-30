@@ -50,20 +50,27 @@ from agent_teams.mentions.tokens import ALGORITHM, TokenRefused, _text
 from agent_teams.mentions.verifier import b64url, ed25519, number, opened, signed_claims, unb64url
 
 __all__ = [
+    "ASK",
+    "ASSERTION_AUDIENCE",
+    "ASSERTION_TYP",
     "HELLO_PROOF_TYP",
     "HTTP_PROOF_TYP",
     "PROOF_AHEAD_S",
     "PROOF_LIFE_S",
     "REPLAY_MEMORY_S",
     "REPLAY_SET_SIZE",
+    "TOKEN",
+    "Assertion",
     "MachineKey",
     "Proof",
     "ReplaySet",
+    "attach_assertion",
     "hello_proof",
     "http_proof",
     "new_nonce",
     "thumbprint",
     "token_hash",
+    "verify_attach_assertion",
     "verify_hello_proof",
     "verify_http_proof",
 ]
@@ -71,6 +78,14 @@ __all__ = [
 #: The header's ``typ`` of each proof.
 HTTP_PROOF_TYP = "dpop+jwt"
 HELLO_PROOF_TYP = "hello-proof+jwt"
+#: The header's ``typ`` of what a machine key says to ai-agents with no
+#: token yet, its one audience, and the two things it asks: to join a
+#: session (`ASK`), and the attached token of a session it was approved for
+#: (`TOKEN`). An assertion for one is never read as the other.
+ASSERTION_TYP = "attach-assertion+jwt"
+ASSERTION_AUDIENCE = "urn:datalayer:ai-agents:attach"
+ASK = "ask"
+TOKEN = "token"  # noqa: S105 - an action's name
 #: How old a proof may be, in seconds, and how far ahead of the verifier's
 #: clock its ``iat`` may be.
 PROOF_LIFE_S = 60
@@ -221,6 +236,20 @@ class MachineKey:
             os.close(descriptor)
         return cls.from_seed(seed)
 
+    @classmethod
+    def load(cls, path: str | os.PathLike[str]) -> MachineKey:
+        """The key pair kept at `path`, made there the first time: `read`,
+        else `create`. Of two processes that start at once, one makes it and
+        both read the same."""
+        try:
+            return cls.read(path)
+        except FileNotFoundError:
+            pass
+        try:
+            return cls.create(path)
+        except FileExistsError:
+            return cls.read(path)
+
     def sign(self, claims: dict[str, Any], *, typ: str) -> str:
         """A compact JWS of `claims` by this key, its public half in the header."""
         header = {"typ": typ, "alg": ALGORITHM, "jwk": self.jwk}
@@ -353,7 +382,14 @@ def _verified(
 
 
 def verify_http_proof(
-    proof: str, *, method: str, url: str, token: str, jkt: str, now: float | None = None
+    proof: str,
+    *,
+    method: str,
+    url: str = "",
+    path: str = "",
+    token: str,
+    jkt: str,
+    now: float | None = None,
 ) -> Proof:
     """Check the proof of an HTTP call.
 
@@ -363,6 +399,12 @@ def verify_http_proof(
         The ``DPoP`` header.
     method, url : str
         The call as the runtime received it; `url` as the caller addressed it.
+    path : str
+        Instead of `url`, for a runtime behind an ingress that rewrites the
+        host and a path prefix and so knows only its own route: the path of
+        the call as the runtime received it, starting with ``/``. The
+        proof's URL must end with it. The token says the one session, and
+        this says the one route of it.
     token : str
         The attached token presented, as received.
     jkt : str
@@ -372,11 +414,25 @@ def verify_http_proof(
         ``url``, ``token_hash``, ``stale``, ``header``, ``claims``,
         ``signature``, ``malformed``…
     """
-    method, url = _method(method), _target(url)
+    if bool(url) == bool(path):
+        raise ValueError("A proof is checked against `url` or against `path`: one of them.")
+    if path and (not _ascii(path) or not path.startswith("/") or len(path) > 2048):
+        raise ValueError("`path` is the call's path, starting with `/`.")
+    method = _method(method)
+    expected = _target(url) if url else ""
     claims, verified = _verified(proof, HTTP_PROOF_TYP, token, jkt, now)
     if claims.get("htm") != method:
         raise TokenRefused("method", "The proof is for another method.")
-    if claims.get("htu") != url:
+    said = claims.get("htu")
+    if expected:
+        if said != expected:
+            raise TokenRefused("url", "The proof is for another URL.")
+        return verified
+    try:
+        addressed = urlsplit(_target(said)).path
+    except ValueError:
+        raise TokenRefused("url", "The proof is for another URL.") from None
+    if not addressed.endswith(path) or "/" not in path[1:]:
         raise TokenRefused("url", "The proof is for another URL.")
     return verified
 
@@ -397,6 +453,109 @@ def verify_hello_proof(
     return verified
 
 
+def _session(value: Any) -> str:
+    from agent_teams.mentions.tokens import session_audience
+
+    return session_audience(value)[len("urn:datalayer:session:") :]
+
+
+def attach_assertion(
+    key: MachineKey, *, action: str, session: str, client: str, now: float | None = None
+) -> str:
+    """What a machine key says to ai-agents, with no token and nobody's
+    sign-in: `ASK` to join `session` as the native agent `client`, or
+    `TOKEN` for the attached token of a session its sponsor approved it
+    for. Good once, for a minute; the public half is in its header.
+
+    :raises ValueError: Not an action, a session's address or a client.
+    """
+    from agent_teams.mentions.tokens import CLIENTS
+
+    if action not in (ASK, TOKEN):
+        raise ValueError(f"An assertion's action is `{ASK}` or `{TOKEN}`.")
+    if client not in CLIENTS:
+        raise ValueError(f"The client is one of {', '.join(CLIENTS)}.")
+    try:
+        address = _session(session)
+    except TokenRefused as refused:
+        raise ValueError(str(refused)) from None
+    claims = {
+        "aud": ASSERTION_AUDIENCE,
+        "act": action,
+        "session": address,
+        "client": client,
+        "jti": secrets.token_urlsafe(16),
+        "iat": int(time.time() if now is None else now),
+    }
+    return key.sign(claims, typ=ASSERTION_TYP)
+
+
+@dataclass(frozen=True, slots=True)
+class Assertion:
+    """An assertion that verified: its key holds the private half."""
+
+    #: The public half, and its thumbprint: what ai-agents keeps and binds tokens to.
+    jwk: dict[str, str]
+    jkt: str
+    #: Its id: seen twice, it is a replay.
+    jti: str
+    issued_at: float
+    #: What it asks about: the session, ``<AGENT_ULID>:<SESSION_ULID>``, and the client.
+    session: str
+    client: str
+
+    @property
+    def replay_key(self) -> str:
+        """What a `ReplaySet` remembers: the id, under its key."""
+        return f"{self.jkt}:{self.jti}"
+
+
+def verify_attach_assertion(assertion: Any, *, action: str, now: float | None = None) -> Assertion:
+    """Check what a machine key says to ai-agents: signed by the key its
+    header carries, for this audience and this `action`, within
+    `PROOF_LIFE_S`. Whether that key is one a sponsor approved is the
+    caller's to read (`Assertion.jkt`), and so is whether its id was seen
+    (`Assertion.replay_key`, a `ReplaySet`).
+
+    :raises TokenRefused: With reason ``proof``, ``audience``, ``action``,
+        ``stale``, ``claims``, ``signature``, ``malformed``…
+    """
+    from agent_teams.mentions.tokens import CLIENTS
+
+    if action not in (ASK, TOKEN):
+        raise ValueError(f"An assertion's action is `{ASK}` or `{TOKEN}`.")
+    header, signed, signature, payload = opened(assertion, ASSERTION_TYP, "assertion", own_key=True)
+    jwk = header.get("jwk")
+    jkt = thumbprint(jwk)
+    try:
+        key = ed25519()[0].Ed25519PublicKey.from_public_bytes(unb64url(jwk["x"]))
+    except ValueError:
+        raise TokenRefused("proof", "The proof's key is not an Ed25519 public key.") from None
+    claims = signed_claims(key, signed, signature, payload, "assertion")
+    if not _same(claims.get("aud"), ASSERTION_AUDIENCE):
+        raise TokenRefused("audience", "The assertion is not for ai-agents' attach routes.")
+    if not _same(claims.get("act"), action):
+        raise TokenRefused("action", "The assertion asks for something else.")
+    jti = _text(claims.get("jti"), "jti", limit=_MAX_JTI_CHARS)
+    issued_at = number(claims, "iat")
+    at = time.time() if now is None else now
+    if at - issued_at > PROOF_LIFE_S:
+        raise TokenRefused("stale", f"The assertion is older than {PROOF_LIFE_S} s.")
+    if issued_at - at > PROOF_AHEAD_S:
+        raise TokenRefused("stale", "The assertion says it was made in the future.")
+    client = claims.get("client")
+    if client not in CLIENTS:
+        raise TokenRefused("claims", f"`client` is one of {', '.join(CLIENTS)}.")
+    return Assertion(
+        jwk={"kty": "OKP", "crv": "Ed25519", "x": jwk["x"]},
+        jkt=jkt,
+        jti=jti,
+        issued_at=issued_at,
+        session=_session(claims.get("session")),
+        client=client,
+    )
+
+
 class ReplaySet:
     """The proofs seen lately, in memory: bounded in size and in age.
 
@@ -415,9 +574,8 @@ class ReplaySet:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_size < 1 or max_age < PROOF_LIFE_S + PROOF_AHEAD_S:
-            raise ValueError(
-                f"A replay set remembers at least one id, for {PROOF_LIFE_S + PROOF_AHEAD_S} s or more."
-            )
+            least = PROOF_LIFE_S + PROOF_AHEAD_S
+            raise ValueError(f"A replay set remembers at least one id, for {least} s or more.")
         self._max_size = max_size
         self._max_age = max_age
         self._clock = clock

@@ -66,7 +66,7 @@ or shares. Its inference is on its sponsor's own plan.
 - the kinds (`ATTACHED`, `Reach`, `Client`), the limits and deadlines
   (`MENTION_DEADLINE_S`, `QUEUED_MENTIONS`, `ATTACHED_PROGRESS_POSTS`,
   `ATTACHED_POSTS_PER_MINUTE`, `ATTACHED_POSTS_PER_HOUR`, `ATTACHED_PRESENT_S`,
-  `READ_ROWS`, `INVITE_HOURS`, `INVITE_MAX_HOURS`, `INVITE_CODE_S`,
+  `READ_ROWS`, `INVITE_HOURS`, `INVITE_MAX_HOURS`, `ATTACH_REQUEST_S`,
   `ATTACHED_TOKEN_S`), held to by `mentions.safeguards`;
 - the shapes (`Sponsor`, `AttachedMention`, `SessionInvite`,
   `AttachedGrant`) and the builder `attached_author`;
@@ -114,7 +114,7 @@ __all__ = [
     "ATTACHED_TOKEN_S",
     "ATTACHED_WAITS",
     "CLIENTS",
-    "INVITE_CODE_S",
+    "ATTACH_REQUEST_S",
     "INVITE_HOURS",
     "INVITE_MAX_HOURS",
     "MENTION_DEADLINE_S",
@@ -246,10 +246,10 @@ READ_ROWS = 50
 #: How long an invite stands by default, and at most.
 INVITE_HOURS = 8
 INVITE_MAX_HOURS = 168
-#: How long an invite's one-time code may be redeemed.
-INVITE_CODE_S = 600
-#: How long an attached agent's token lasts; its sponsor's credential renews it.
-ATTACHED_TOKEN_S = 900
+#: How long a machine's request to join waits for its sponsor's approval.
+ATTACH_REQUEST_S = 600
+#: How long an attached agent's token lasts; its machine's key renews it.
+ATTACHED_TOKEN_S = 300
 
 _ULID_CHARS = 26
 
@@ -331,8 +331,12 @@ class SessionInvite(TypedDict):
     session: str
     sponsor: Sponsor
     client: Client
-    #: The attached agent that redeemed it, ``""`` until then.
+    #: The attached agent it stands for, ``""`` until a machine is approved.
     agent_uid: str
+    #: Whether its sponsor approved a machine's key for it.
+    approved: bool
+    #: That key, as its sponsor reads it: ``{fingerprint, label}``; empty until then.
+    key: Mapping[str, str]
     invited_by_uid: str
     #: ISO 8601, UTC.
     expires: str
@@ -342,7 +346,7 @@ class SessionInvite(TypedDict):
 
 
 class AttachedGrant(TypedDict):
-    """What ai-agents' ``whoami`` says of an attached agent's token that stands."""
+    """What a verified attached token says of its agent (`tokens.AttachedToken.grant`)."""
 
     agent_uid: str
     name: str

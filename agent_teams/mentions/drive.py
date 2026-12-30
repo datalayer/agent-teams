@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""``agent sessions attach <code> --drive codex|claude-code``: the agent answers the mentions itself.
+"""``agent sessions attach <address> --drive codex|claude-code``: the agent answers the mentions itself.
 
 ``--drive claude-code`` runs Claude Code the same way: ``claude -p`` per
 mention, ``--output-format json`` saying its ``session_id`` and answer, the

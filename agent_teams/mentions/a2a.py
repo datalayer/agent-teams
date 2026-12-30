@@ -73,7 +73,10 @@ from .contract import (
     mention_extension,
     turn_key,
 )
-from .host import NoSessionKeys, host, session_keys_url
+from .host import NoSessionKeys, host
+from .presented import _KEYS  # noqa: F401 - the one set of keys, as a test holds it
+from .presented import forget as forget_presented
+from .presented import published_keys
 from .proofs import ReplaySet
 from .tokens import MentionToken, Poster, TokenRefused, agent_audience, text_sha256
 from .verifier import PublishedKeys, verify_async
@@ -236,24 +239,19 @@ def mention_call(
     )
 
 
-#: ai-agents' published keys, per URL, and the mention tokens presented
-#: lately: one of each per process.
-_KEYS: Dict[str, PublishedKeys] = {}
+#: The mention tokens presented lately: one set per process.
 _SEEN: List[ReplaySet] = []
 
 
 def forget() -> None:
     """Forget the keys held and the tokens seen (a test)."""
-    _KEYS.clear()
+    forget_presented()
     _SEEN.clear()
 
 
 def _keys() -> PublishedKeys:
-    url = session_keys_url()
-    keys = _KEYS.get(url)
-    if keys is None:
-        keys = _KEYS[url] = PublishedKeys(url)
-    return keys
+    # One set of published keys per process, whatever presents a token.
+    return published_keys()
 
 
 def _seen() -> ReplaySet:
