@@ -655,9 +655,11 @@ def wait_frame(waits: int) -> str:
     return f'{{"t":"{WAIT_FRAME}","open":{max(0, min(int(waits), ATTACHED_WAITS))}}}'
 
 
-#: What every wait frame holds, and no frame the page sends does: asked
-#: before a frame is parsed, so any other frame costs one search.
+#: What a wait frame holds: its type written out, or an escape (JSON lets
+#: any character of a string be written ``\\uXXXX``). Asked before a frame
+#: is parsed, so a frame with neither costs two searches and no parse.
 _WAIT_MARK = f'"{WAIT_FRAME}"'
+_ESCAPE = "\\"
 
 
 def waits_of(frame: str) -> Optional[int]:
@@ -679,7 +681,7 @@ def waits_of(frame: str) -> Optional[int]:
     ValueError
         A wait frame that says no whole number from 0 to `ATTACHED_WAITS`.
     """
-    if _WAIT_MARK not in frame:
+    if _WAIT_MARK not in frame and _ESCAPE not in frame:
         return None
     said = json.loads(frame)
     if not isinstance(said, dict) or said.get("t") != WAIT_FRAME:

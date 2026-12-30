@@ -117,6 +117,10 @@ def test_the_frame_is_one_small_line_and_what_is_not_one_is_refused() -> None:
     assert waits_of(wait_frame(0)) == 0 and waits_of(wait_frame(3)) == 3
     # More waits than a socket holds are said as the most it holds.
     assert waits_of(wait_frame(10_000)) == ATTACHED_WAITS
+    # Written with escapes, it is the same frame: read as one.
+    assert waits_of('{"t":"\\u0077ait","open":1}') == 1
+    assert waits_of('{"\\u0074":"wai\\u0074","open":2}') == 2
+    assert waits_of('{"t":"p\\u006fng"}') is None
     # Any other frame is not one: read no further.
     assert waits_of('{"t":"pong"}') is None
     assert waits_of('{"t":"action","action":{"name":"wait"}}') is None
@@ -205,5 +209,61 @@ def test_a_socket_connected_again_is_told_the_waits_open_then(sockets: Sockets) 
         await _settled()
         assert sockets.sent[1][-1] == {"t": WAIT_FRAME, "open": 0}
         again.cancel()
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
+def test_a_local_wait_whose_caller_left_is_closed_at_once_and_takes_no_mention(
+    sockets: Sockets, tmp_path: Any
+) -> None:
+    async def run() -> None:
+        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        listening = asyncio.ensure_future(bridge._listen())
+        path = tmp_path / "waits.sock"
+        server = await bridge.serve_waits(path)
+        reader, writer = await asyncio.open_unix_connection(str(path))
+        writer.write(b'{"wait": 3600}\n')
+        await writer.drain()
+        for _ in range(200):
+            if bridge.waits == 1:
+                break
+            await asyncio.sleep(0.005)
+        assert bridge.waits == 1
+        assert sockets.sent[0] == [{"t": WAIT_FRAME, "open": 1}]
+        # `agent sessions wait` is killed: its wait is counted no more, at
+        # once, long before the hour it asked for.
+        writer.close()
+        await writer.wait_closed()
+        for _ in range(200):
+            if bridge.waits == 0:
+                break
+            await asyncio.sleep(0.005)
+        assert bridge.waits == 0
+        await _settled()
+        assert sockets.sent[0][-1] == {"t": WAIT_FRAME, "open": 0}
+        # A mention that comes then stays for the next wait.
+        await sockets.ops.put(_mention("m1"))
+        await _settled()
+        assert [one["uid"] for one in bridge.waiting] == ["m1"]
+        assert (await bridge.next_mention(0))["uid"] == "m1"  # type: ignore[index]
+        server.close()
+        listening.cancel()
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
+def test_a_mention_taken_for_a_caller_that_left_is_kept_for_the_next_wait(
+    sockets: Sockets,
+) -> None:
+    async def run() -> None:
+        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge.heard(_mention("m1")[MENTION_OP])
+        bridge.heard(_mention("m2")[MENTION_OP])
+        taken = await bridge.next_mention(0)
+        assert taken is not None and taken["uid"] == "m1"
+        # Its caller was gone when it was to be written: back, first in line.
+        bridge.give_back(taken)
+        assert [one["uid"] for one in bridge.waiting] == ["m1", "m2"]
+        assert (await bridge.next_mention(0))["uid"] == "m1"  # type: ignore[index]
 
     asyncio.run(asyncio.wait_for(run(), 10))

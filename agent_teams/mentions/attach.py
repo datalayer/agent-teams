@@ -13,7 +13,9 @@ session's ui socket with the attached token (the host's `listen`, what
   ``to`` is its uid), once, until it is answered or its deadline passes;
 - hands the next one to whoever waits (`next_mention`): the agent's
   ``session_wait`` tool, ``agent sessions wait`` (a hook) through a local
-  socket (`serve_waits`), or the channel push of Claude Code;
+  socket (`serve_waits`: a wait whose caller left is closed at once, and
+  a mention taken for it is kept for the next), or the channel push of
+  Claude Code;
 - reads the session from a cursor (`read`) and posts in it (`post`), the
   answer to a mention replying to it, once.
 
@@ -270,6 +272,19 @@ class Bridge:
         except Exception as error:  # noqa: BLE001 - the socket closed: the next one is told
             logger.debug("The waits were not told: %s", error)
 
+    def give_back(self, mention: AttachedMention) -> None:
+        """
+        Keep a mention a wait took for a caller that left before it was
+        handed over: first in line again, for the next wait.
+
+        Parameters
+        ----------
+        mention : AttachedMention
+            The mention taken.
+        """
+        self.waiting.appendleft(mention)
+        self._arrived.set()
+
     def drain(self) -> List[AttachedMention]:
         """
         Every mention not yet taken, taken now, without waiting.
@@ -479,22 +494,54 @@ class Bridge:
         async def answer(
             reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ) -> None:
+            taken: Optional[AttachedMention] = None
             try:
                 asked = json.loads((await reader.readline()) or b"{}")
                 if asked.get("drain"):
                     said: Dict[str, Any] = {"mentions": self.drain()}
                 else:
-                    one = await self.next_mention(
-                        float(asked.get("wait") or WAIT_MAX_S)
+                    # A caller sends its one line, then reads: whatever
+                    # comes next on its side is its end. A wait whose
+                    # caller left is cancelled then, so it is counted no
+                    # more and takes no mention.
+                    waiter = asyncio.ensure_future(
+                        self.next_mention(float(asked.get("wait") or WAIT_MAX_S))
                     )
-                    said = {"mentions": [one] if one else []}
+                    left = asyncio.ensure_future(reader.read(1))
+                    try:
+                        await asyncio.wait(
+                            {waiter, left}, return_when=asyncio.FIRST_COMPLETED
+                        )
+                    finally:
+                        left.cancel()
+                        if not waiter.done():
+                            waiter.cancel()
+                            with contextlib.suppress(
+                                asyncio.CancelledError, AttachRefused
+                            ):
+                                await waiter
+                    if waiter.cancelled():
+                        writer.close()
+                        return
+                    taken = waiter.result()
+                    if left.done() and not left.cancelled():
+                        # Taken as its caller left: kept for the next wait.
+                        if taken is not None:
+                            self.give_back(taken)
+                        writer.close()
+                        return
+                    said = {"mentions": [taken] if taken else []}
             except AttachRefused as refused:
                 said = {"mentions": [], "stopped": str(refused)}
             except ValueError:
                 said = {"mentions": [], "stopped": "A wait is one JSON line."}
-            writer.write((json.dumps(said) + "\n").encode("utf-8"))
-            with contextlib.suppress(ConnectionError):
+            try:
+                writer.write((json.dumps(said) + "\n").encode("utf-8"))
                 await writer.drain()
+            except (ConnectionError, OSError):
+                # Never read by its caller: kept for the next wait.
+                if taken is not None:
+                    self.give_back(taken)
             writer.close()
 
         server = await asyncio.start_unix_server(answer, path=str(where))
