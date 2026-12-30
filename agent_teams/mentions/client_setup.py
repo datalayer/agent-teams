@@ -26,23 +26,35 @@ and left as it is: comments or a key said twice in the JSON, the entry
 written in a form this does not know, line endings of two kinds, text that
 is not UTF-8, no TOML reader on this Python. So is a file, or its folder,
 that is a symbolic link: what is written is the file itself, never what a
-link points to. `write` replaces a file in one step, with its mode kept, and
-only when it still reads as it did when the merge was made.
+link points to. The folder is opened itself, no link followed, and the file
+is read, staged and replaced from that descriptor, so a link put at the
+path between a look and a write leads nowhere. `write` replaces a file in
+one step, with its mode kept, under a lock on its folder, and only when it
+still reads as it did when the merge was made. Where a file cannot be
+opened from its folder's descriptor (Windows), nothing is read or written:
+the setup is refused, and the invite prints what to add by hand.
 
 Nothing here calls a service: the invite's code is given.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
-import tempfile
+import secrets
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .invites import SERVER_NAME, client_configs
+
+try:  # POSIX
+    import fcntl
+except ModuleNotFoundError:  # pragma: no cover - Windows: nothing is written there
+    fcntl = None  # type: ignore[assignment]
 
 try:  # Python 3.11 and later
     import tomllib
@@ -335,29 +347,101 @@ def _once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return said
 
 
-def _own_file(path: Path) -> None:
-    """Refuse a file, or its folder, that is a symbolic link, and what is
-    there and is not a file: only the file itself is read and written."""
-    for one in (path.parent, path):
-        if one.is_symlink():
-            raise SetupRefused(
-                f"{one} is a symbolic link: only the file itself is written. "
-                f"Add what the invite prints yourself."
-            )
-    if path.exists() and not path.is_file():
-        raise SetupRefused(f"{path} is not a file.")
+#: Whether a file is opened from its folder's descriptor, links not followed:
+#: what reading and writing a person's config stand on. Not on Windows.
+_NO_FOLLOW = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and os.open in os.supports_dir_fd
+    and os.rename in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+)
+
+#: Said where it is not.
+NO_SAFE_WRITE = (
+    "{path} cannot be written safely on this system (a file is not opened "
+    "from its folder there, so a link could lead the write elsewhere): add "
+    "what the invite prints yourself."
+)
+
+#: What the system answers for a link met where none is followed.
+_LINK_ERRORS = (errno.ELOOP, errno.ENOTDIR, errno.EMLINK)
+
+
+def _a_link(path: Path) -> SetupRefused:
+    return SetupRefused(
+        f"{path} is a symbolic link, or not what it should be: only the file "
+        "itself is written. Add what the invite prints yourself."
+    )
+
+
+def _folder(path: Path, *, create: bool = False) -> Optional[int]:
+    """Open the file's folder, the folder itself and never a link to it:
+    its descriptor, which everything else is opened from, so nothing put at
+    the path afterwards is followed. ``None`` when there is no folder.
+    """
+    if not _NO_FOLLOW:
+        raise SetupRefused(NO_SAFE_WRITE.format(path=path))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(2):
+        try:
+            return os.open(path.parent, flags)
+        except FileNotFoundError:
+            if not create:
+                return None
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            if error.errno in _LINK_ERRORS:
+                raise _a_link(path.parent) from None
+            raise
+    raise SetupRefused(f"{path.parent} could not be made.")
+
+
+def _read_in(folder: int, path: Path) -> Tuple[str, Optional[int]]:
+    """The file's text as it is written, line endings included, and its
+    mode, read from its folder's descriptor with no link followed; ``""``
+    and ``None`` for no file.
+    """
+    try:
+        opened = os.open(
+            path.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=folder,
+        )
+    except FileNotFoundError:
+        return "", None
+    except OSError as error:
+        if error.errno in _LINK_ERRORS:
+            raise _a_link(path) from None
+        raise
+    try:
+        found = os.fstat(opened)
+        if not stat.S_ISREG(found.st_mode):
+            raise SetupRefused(f"{path} is not a file.")
+        read = bytearray()
+        while True:
+            more = os.read(opened, 1 << 16)
+            if not more:
+                break
+            read += more
+    finally:
+        os.close(opened)
+    try:
+        # Decoded as it is on disk: no line ending is translated.
+        return read.decode("utf-8"), found.st_mode & 0o777
+    except UnicodeDecodeError:
+        raise SetupRefused(f"{path} is not UTF-8 text: nothing was written.") from None
 
 
 def _held(path: Path) -> str:
     """The file's text as it is written, line endings included; ``""`` for none."""
-    _own_file(path)
-    try:
-        with open(path, encoding="utf-8", newline="") as file:
-            return file.read()
-    except FileNotFoundError:
+    folder = _folder(path)
+    if folder is None:
         return ""
-    except UnicodeDecodeError:
-        raise SetupRefused(f"{path} is not UTF-8 text: nothing was written.") from None
+    try:
+        return _read_in(folder, path)[0]
+    finally:
+        os.close(folder)
 
 
 def setup_path(client: str, *, cwd: Path, home: Path) -> Optional[Path]:
@@ -452,6 +536,19 @@ def write(path: Path, text: str, *, was: Optional[str] = None) -> None:
     """
     Replace a config file in one step: whole, or not at all; its mode kept.
 
+    The folder is opened once, itself and never a link to it, and the file
+    is read, staged and replaced from that descriptor, no link followed: a
+    link put at the path after it was looked at leads nowhere. The new text
+    is staged first, beside the file. Then, under a lock on the folder that
+    every `write` takes, the file is read again, compared with ``was``, and
+    replaced by the staged one.
+
+    What this cannot close: a program that takes no lock (an editor) may
+    save the file between that last read and the replacement, two system
+    calls apart, and its save is then replaced. Nothing in a file system
+    compares and replaces in one step; the time the staged text takes to be
+    written is not part of that window.
+
     Parameters
     ----------
     path : Path
@@ -465,26 +562,39 @@ def write(path: Path, text: str, *, was: Optional[str] = None) -> None:
     Raises
     ------
     SetupRefused
-        When the file or its folder is a symbolic link, is not a file, or
-        was changed since it was read.
+        When the file or its folder is a symbolic link, is not a file, was
+        changed since it was read, or the system opens no file from its
+        folder (Windows): nothing is written then.
     """
-    _own_file(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if was is not None and _held(path) != was:
-        raise SetupRefused(f"{path} was changed since it was read: nothing was written, run again.")
+    folder = _folder(path, create=True)
+    assert folder is not None  # noqa: S101 - made when it was not there
+    staged = f".{path.name}.{secrets.token_hex(8)}.tmp"
     try:
-        mode = path.lstat().st_mode & 0o777
-    except FileNotFoundError:
-        mode = 0o600
-    handle, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
-            file.write(text)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    except BaseException:
+        handle = os.open(
+            staged,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+            dir_fd=folder,
+        )
         try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
+                file.write(text)
+                file.flush()
+                # The commit: every `write` of this folder waits its turn here.
+                fcntl.flock(folder, fcntl.LOCK_EX)
+                held, mode = _read_in(folder, path)
+                if was is not None and held != was:
+                    raise SetupRefused(
+                        f"{path} was changed since it was read: nothing was written, run again."
+                    )
+                os.fchmod(file.fileno(), 0o600 if mode is None else mode)
+                os.rename(staged, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            try:
+                os.unlink(staged, dir_fd=folder)
+            except OSError:
+                pass
+            raise
+    finally:
+        # Closing it lets the lock go.
+        os.close(folder)

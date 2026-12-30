@@ -193,7 +193,14 @@ def test_a_merge_is_checked_by_reading_it() -> None:
 
 
 def test_a_program_is_written_as_toml_whatever_its_path() -> None:
-    for program in (r"C:\Users\Ada\agent.exe", '/opt/my "agent"', "/opt/agént", "a\nb = 1"):
+    for program in (
+        r"C:\Users\Ada\agent.exe",
+        '/opt/my "agent"',
+        "/opt/agént",
+        "a\nb = 1",
+        "/home/🧑/agent",
+        "tab\there \x00 \x1f \x7f \u2028 \ufeff 𝒜",
+    ):
         merged, _ = setup.merged_codex('model = "gpt-5"\n', CODE, program)
         parsed = tomllib.loads(merged)
         assert parsed["model"] == "gpt-5" and set(parsed) == {"model", "mcp_servers"}
@@ -280,3 +287,126 @@ def test_a_file_changed_since_it_was_read_is_left_as_it_is(tmp_path: Path) -> No
     path.write_bytes(b'model = "\xff"\n')
     with pytest.raises(setup.SetupRefused, match="UTF-8"):
         setup.planned("codex", CODE, cwd=tmp_path, home=tmp_path)
+
+
+def test_a_toml_string_reads_back_as_it_was_given() -> None:
+    from agent_teams.mentions.invites import toml_string
+
+    assert toml_string("/home/🧑/agent") == '"/home/🧑/agent"'
+    assert toml_string(r"C:\Users\Ada") == r'"C:\\Users\\Ada"'
+    assert toml_string('say "hi"') == r'"say \"hi\""'
+    assert toml_string("a\nb\x00\x7f") == r'"a\nb\u0000\u007F"'
+    for given in (
+        "",
+        "agent",
+        r"C:\Program Files\Datalayer\agent.exe",
+        'a "quoted" \\ path',
+        "/home/🧑/agent",
+        "".join(chr(point) for point in range(0x250)),
+        "\U0010ffff \ud7ff \ue000",
+    ):
+        assert tomllib.loads(f"said = {toml_string(given)}")["said"] == given
+        printed = client_configs(given or "code", "codex", given)["Codex (config.toml)"]
+        table = tomllib.loads(printed)["mcp_servers"]["datalayer_session"]
+        assert (table["command"], table["args"][-1]) == (given, given or "code")
+    # Half a character is no text: TOML holds none.
+    with pytest.raises(ValueError, match="half a character"):
+        toml_string("a\ud83e")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symbolic links")
+def test_a_link_put_there_after_the_check_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The check of the path is the past by the time the file is opened:
+    # here it sees no link at all, as if each link came just after it.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / ".codex").mkdir(parents=True)
+    elsewhere.mkdir()
+    target = elsewhere / "config.toml"
+    target.write_text('model = "gpt-5"\n', encoding="utf-8")
+    link = home / ".codex" / "config.toml"
+    link.symlink_to(target)
+    with pytest.raises(setup.SetupRefused, match="symbolic link"):
+        setup.planned("codex", CODE, cwd=tmp_path, home=home)
+    with pytest.raises(setup.SetupRefused, match="symbolic link"):
+        setup.write(link, "a = 1\n")
+    with pytest.raises(setup.SetupRefused, match="symbolic link"):
+        setup.write(link, "a = 1\n", was='model = "gpt-5"\n')
+    assert os.path.islink(link) and target.read_text(encoding="utf-8") == 'model = "gpt-5"\n'
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".vscode").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(setup.SetupRefused, match="symbolic link"):
+        setup.planned("copilot", CODE, cwd=work, home=home)
+    with pytest.raises(setup.SetupRefused, match="symbolic link"):
+        setup.write(work / ".vscode" / "mcp.json", "{}\n")
+    assert sorted(one.name for one in elsewhere.iterdir()) == ["config.toml"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a lock on the folder")
+def test_a_save_made_while_the_new_text_is_staged_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    path = tmp_path / ".codex" / "config.toml"
+    setup.write(path, 'model = "gpt-5"\n')
+    plan = setup.planned("codex", CODE, cwd=tmp_path, home=tmp_path)
+    opened = os.fdopen
+    locked: list[bool] = []
+
+    def staging(fd: int, mode: str = "r", *args: object, **kwargs: object) -> object:
+        if "w" in mode:
+            # An editor saves the file while the new text is being written.
+            path.write_text('model = "gpt-6"\n', encoding="utf-8")
+        return opened(fd, mode, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(setup.os, "fdopen", staging)
+    with pytest.raises(setup.SetupRefused, match="changed since"):
+        setup.write(path, plan.text, was=plan.was)
+    assert path.read_text(encoding="utf-8") == 'model = "gpt-6"\n'
+    assert [one.name for one in path.parent.iterdir()] == ["config.toml"]
+    monkeypatch.setattr(setup.os, "fdopen", opened)
+    # The file is replaced under a lock on its folder: another write of it
+    # waits its turn, and the lock goes with the write.
+    renamed = os.rename
+
+    def replacing(*args: object, **kwargs: object) -> None:
+        other = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked.append(False)
+        except BlockingIOError:
+            locked.append(True)
+        finally:
+            os.close(other)
+        renamed(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(setup.os, "rename", replacing)
+    again = setup.planned("codex", CODE, cwd=tmp_path, home=tmp_path)
+    setup.write(path, again.text, was=again.was)
+    assert locked == [True]
+    other = os.open(path.parent, os.O_RDONLY)
+    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(other)
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["model"] == "gpt-6"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_a_system_with_no_descriptor_of_a_folder_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows: a file cannot be opened from its folder's descriptor there.
+    monkeypatch.setattr(setup, "_NO_FOLLOW", False)
+    path = tmp_path / ".codex" / "config.toml"
+    for refused in (
+        lambda: setup.planned("codex", CODE, cwd=tmp_path, home=tmp_path),
+        lambda: setup.write(path, "a = 1\n"),
+    ):
+        with pytest.raises(setup.SetupRefused, match="this system"):
+            refused()
+    assert not path.parent.exists()
+    # Claude Code's own commands write no file of ours: said as before.
+    assert setup.planned("claude-code", CODE, cwd=tmp_path, home=tmp_path).commands

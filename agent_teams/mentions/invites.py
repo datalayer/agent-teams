@@ -49,6 +49,7 @@ __all__ = [
     "renew",
     "revoke",
     "set_attached",
+    "toml_string",
     "use_transport",
 ]
 
@@ -435,6 +436,57 @@ def remember(code: str, grant: Grant) -> None:
 # --- what is pasted into a person's own agent -------------------------------------------
 
 
+#: How TOML writes the characters a basic string may not hold as they are.
+_TOML_SHORT = {
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\f": "\\f",
+    "\r": "\\r",
+    '"': '\\"',
+    "\\": "\\\\",
+}
+
+
+def toml_string(text: str) -> str:
+    """
+    Write a text as a TOML basic string, which reads back as the text.
+
+    A quote and a backslash are escaped, a control character is written
+    ``\\uXXXX`` (or its short form), and every other character as it is:
+    TOML holds any character, and has no escape in two halves, which is how
+    JSON writes one past U+FFFF.
+
+    Parameters
+    ----------
+    text : str
+        The text: a program's path, an argument.
+
+    Returns
+    -------
+    str
+        The string, quoted.
+
+    Raises
+    ------
+    ValueError
+        The text holds half a character (a lone surrogate), which no TOML
+        document can.
+    """
+    written = []
+    for character in text:
+        point = ord(character)
+        if character in _TOML_SHORT:
+            written.append(_TOML_SHORT[character])
+        elif point < 0x20 or point == 0x7F:
+            written.append(f"\\u{point:04X}")
+        elif 0xD800 <= point <= 0xDFFF:
+            raise ValueError("A text with half a character in it is no TOML string.")
+        else:
+            written.append(character)
+    return f'"{"".join(written)}"'
+
+
 def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, str]:
     """
     The paste-ready configs that start the bridge in a person's own agent.
@@ -464,7 +516,9 @@ def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, 
     )
     codex = (
         f"# ~/.codex/config.toml\n[mcp_servers.{SERVER_NAME.replace('-', '_')}]\n"
-        f"command = {json.dumps(program)}\nargs = {json.dumps(args)}\ntool_timeout_sec = 120"
+        f"command = {toml_string(program)}\n"
+        f"args = [{', '.join(toml_string(arg) for arg in args)}]\n"
+        "tool_timeout_sec = 120"
     )
     vscode = json.dumps(
         {"servers": {SERVER_NAME: {"type": "stdio", "command": program, "args": args}}},
