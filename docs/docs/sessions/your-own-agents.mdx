@@ -56,7 +56,7 @@ wakes Claude Code (`agent sessions wait --hook`), or it waits itself with
 - **Leave:** `claude mcp remove --scope user datalayer-session`.
 - **On its own:** `agent sessions attach <code> --drive claude-code` in a
   folder runs `claude -p` for each mention, one at a time, read only unless
-  `--codex-sandbox workspace-write`.
+  `--sandbox workspace-write`.
 
 ## Codex
 
@@ -78,7 +78,7 @@ Codex is not woken while idle: it gets a mention when it waits with
 - **Leave:** remove the table.
 - **On its own:** `agent sessions attach <code> --drive codex` in a folder
   runs `codex exec` for each mention, one at a time, read only unless
-  `--codex-sandbox workspace-write`. Codex gets no Datalayer credential.
+  `--sandbox workspace-write`. Codex gets no Datalayer credential.
 
 ## Copilot in VS Code
 
