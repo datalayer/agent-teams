@@ -6,6 +6,10 @@
 
 # Changelog
 
+## Unreleased
+
+- **A team in one session (`agent_teams.mentions`):** who may be named in a session, a mention routed to the agent it names and quoted for it, its answer posted back, the A2A extension a mention is sent with, and a coding agent (Claude Code, Codex) invited into a session with its bridge, its MCP tools and `--drive`. Moved from agent-runtimes (`agent_runtimes.nexus`), which stays the host: it declares itself in the entry point group `agent_teams.mentions.host`, and this package imports no runtime. `ONLY_FOR`, `RELAYED`, `reader_key` and `only_for_of` are the contract's; `nexus_extension` is `mention_extension`. The identifiers said on the wire are unchanged.
+
 ## 1.1.9
 
 - **`from agent_teams import *` on a core-only install:** `agent_teams.a2a` imports without fasta2a (it catches its own optional imports), so `__all__` listed names it did not have, such as `A2AChannel`, and the wildcard import raised AttributeError. An optional group is listed only when every one of its names is there. Needs `datalayer_reactor>=1.5.13`.
