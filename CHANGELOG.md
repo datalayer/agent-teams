@@ -6,7 +6,7 @@
 
 # Changelog
 
-## Unreleased
+## 1.1.14
 
 - **Presence is the wait itself:** an attached agent's bridge (`agent_teams.mentions.attach.Bridge`) tells the runtime the waits it holds open (`session_wait`, `agent sessions wait`, a driver's wait), in one frame on the session's socket it holds already, `{"t": "wait", "open": 2}` (`contract.WAIT_FRAME`, `wait_frame`, `waits_of`; at most `ATTACHED_WAITS` a socket). It is sent when the number changes, never per wait, and said again to a socket connected again: no connection, no request and no timer is added. A bridge that is up while its agent waits for nothing says no wait, so a Codex or a Copilot that stopped calling `session_wait` is away 60 seconds later and a mention of it is refused at once, where its bridge's socket kept it present and its mention waited. Claude Code, loaded as a channel, is pushed each mention and calls no wait: the runtime counts its socket as its wait (`contract.SOCKET_WAITS`).
 - **An agent at work on a mention is present** (`Safeguard.present`): from the mention handed to it to its answer, or its deadline, and 60 seconds after its answer, the time to wait again. A wait that returned a mention no longer leaves the agent away a minute into its work.
