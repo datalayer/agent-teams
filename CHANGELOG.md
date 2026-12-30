@@ -6,7 +6,7 @@
 
 # Changelog
 
-## Unreleased
+## 1.1.10
 
 - **A team in one session (`agent_teams.mentions`):** who may be named in a session, a mention routed to the agent it names and quoted for it, its answer posted back, the A2A extension a mention is sent with, and a coding agent (Claude Code, Codex) invited into a session with its bridge, its MCP tools and `--drive`. Moved from agent-runtimes, which stays the host: it declares itself in the entry point group `agent_teams.mentions.host`, and this package imports no runtime. `ONLY_FOR`, `RELAYED`, `reader_key` and `only_for_of` are the contract's; The identifiers said on the wire are the contract's constants: the extension `https://datalayer.ai/extensions/agent-teams/v1`, the op `team_mention`, a turn's id `team:<session>:<message>:<agent>`.
 
