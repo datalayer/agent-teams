@@ -32,11 +32,13 @@ line.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -44,7 +46,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from agent_teams.mentions.tokens import ALGORITHM, TokenRefused
+from agent_teams.mentions.tokens import ALGORITHM, TokenRefused, _text
 from agent_teams.mentions.verifier import b64url, ed25519, number, opened, signed_claims, unb64url
 
 __all__ = [
@@ -82,6 +84,17 @@ REPLAY_SET_SIZE = 20000
 _SEED_BYTES = 32
 _MAX_JTI_CHARS = 128
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+#: A seed is bytes, on every platform.
+_O_BINARY = getattr(os, "O_BINARY", 0)
+#: How a seed file is opened: the file itself and not what a link points to,
+#: and never waiting on what is not a file.
+_READ_FLAGS = (
+    os.O_RDONLY
+    | _O_BINARY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 
 
 def thumbprint(jwk: Any) -> str:
@@ -172,7 +185,7 @@ class MachineKey:
         folder = os.path.dirname(os.path.abspath(path))
         os.makedirs(folder, mode=0o700, exist_ok=True)
         key = cls.generate()
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
         with os.fdopen(descriptor, "wb") as file:
             file.write(key.seed())
         return key
@@ -181,13 +194,32 @@ class MachineKey:
     def read(cls, path: str | os.PathLike[str]) -> MachineKey:
         """The key pair of a file `create` wrote.
 
-        :raises PermissionError: The file can be read by another account.
+        The path is looked up once: the file checked is the file read, so
+        one put there in between is never loaded. A symbolic link is not
+        followed, and what is not a file (a folder, a pipe) is not read.
+
+        :raises PermissionError: The file can be read by another account, is
+            a symbolic link, or is not a file.
         :raises ValueError: Not a seed.
         """
-        if os.name == "posix" and os.stat(path).st_mode & 0o077:
-            raise PermissionError(f"{os.fspath(path)} can be read by others: chmod 600 it.")
-        with open(path, "rb") as file:
-            return cls.from_seed(file.read(_SEED_BYTES + 1))
+        try:
+            descriptor = os.open(path, _READ_FLAGS)
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.EMLINK):
+                raise PermissionError(
+                    f"{os.fspath(path)} is a symbolic link: a machine key is read from its file."
+                ) from None
+            raise
+        try:
+            status = os.fstat(descriptor)
+            if not stat.S_ISREG(status.st_mode):
+                raise PermissionError(f"{os.fspath(path)} is not a file.")
+            if os.name == "posix" and status.st_mode & 0o077:
+                raise PermissionError(f"{os.fspath(path)} can be read by others: chmod 600 it.")
+            seed = os.read(descriptor, _SEED_BYTES + 1)
+        finally:
+            os.close(descriptor)
+        return cls.from_seed(seed)
 
     def sign(self, claims: dict[str, Any], *, typ: str) -> str:
         """A compact JWS of `claims` by this key, its public half in the header."""
@@ -236,8 +268,18 @@ def _target(url: Any) -> str:
     return f"{scheme}://{netloc}{parts.path or '/'}"
 
 
+def _ascii(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value.isascii()
+
+
+def _same(said: Any, expected: str) -> bool:
+    """Whether a proof says `expected`, compared in constant time. What is
+    not ASCII text (a number, a list, half a character) says nothing."""
+    return _ascii(said) and hmac.compare_digest(said, expected)
+
+
 def _claims(token: str, now: float | None) -> dict[str, Any]:
-    if not isinstance(token, str) or not token:
+    if not _ascii(token):
         raise ValueError("A proof accompanies a token.")
     return {
         "jti": secrets.token_urlsafe(16),
@@ -258,7 +300,7 @@ def http_proof(
 def hello_proof(key: MachineKey, *, nonce: str, token: str, now: float | None = None) -> str:
     """A proof for a socket's hello that presents `token`, over the `nonce`
     the runtime sent as its first frame."""
-    if not isinstance(nonce, str) or not nonce:
+    if not _ascii(nonce):
         raise ValueError("The hello's proof is over the runtime's nonce.")
     return key.sign({"nonce": nonce, **_claims(token, now)}, typ=HELLO_PROOF_TYP)
 
@@ -283,13 +325,13 @@ class Proof:
 def _verified(
     proof: str, typ: str, token: str, jkt: str, now: float | None
 ) -> tuple[dict[str, Any], Proof]:
-    if not isinstance(token, str) or not token or not isinstance(jkt, str) or not jkt:
+    if not _ascii(token) or not _ascii(jkt):
         raise ValueError(
             "A proof is checked against the token it accompanies and that token's `cnf.jkt`."
         )
-    header, signed, signature, payload = opened(proof, typ, "proof")
+    header, signed, signature, payload = opened(proof, typ, "proof", own_key=True)
     jwk = header.get("jwk")
-    if not hmac.compare_digest(thumbprint(jwk).encode(), jkt.encode()):
+    if not _same(thumbprint(jwk), jkt):
         raise TokenRefused("binding", "The proof is not by the key the token is bound to.")
     try:
         raw = unb64url(jwk["x"])
@@ -297,19 +339,15 @@ def _verified(
     except ValueError:
         raise TokenRefused("proof", "The proof's key is not an Ed25519 public key.") from None
     claims = signed_claims(key, signed, signature, payload, "proof")
-    jti = claims.get("jti")
-    if not isinstance(jti, str) or not jti or len(jti) > _MAX_JTI_CHARS:
-        raise TokenRefused("claims", "The proof has no `jti`.")
+    # Remembered and logged by the caller: one line of text, like a token's.
+    jti = _text(claims.get("jti"), "jti", limit=_MAX_JTI_CHARS)
     issued_at = number(claims, "iat")
     at = time.time() if now is None else now
     if at - issued_at > PROOF_LIFE_S:
         raise TokenRefused("stale", f"The proof is older than {PROOF_LIFE_S} s.")
     if issued_at - at > PROOF_AHEAD_S:
         raise TokenRefused("stale", "The proof says it was made in the future.")
-    ath = claims.get("ath")
-    if not isinstance(ath, str) or not hmac.compare_digest(
-        ath.encode(), token_hash(token).encode()
-    ):
+    if not _same(claims.get("ath"), token_hash(token)):
         raise TokenRefused("token_hash", "The proof is not for this token.")
     return claims, Proof(jti=jti, issued_at=issued_at, jkt=jkt)
 
@@ -331,7 +369,8 @@ def verify_http_proof(
         That token's verified ``cnf.jkt`` (`AttachedToken.jkt`).
 
     :raises TokenRefused: With reason ``binding`` (another key), ``method``,
-        ``url``, ``token_hash``, ``stale``, ``signature``, ``malformed``…
+        ``url``, ``token_hash``, ``stale``, ``header``, ``claims``,
+        ``signature``, ``malformed``…
     """
     method, url = _method(method), _target(url)
     claims, verified = _verified(proof, HTTP_PROOF_TYP, token, jkt, now)
@@ -350,11 +389,10 @@ def verify_hello_proof(
     :raises TokenRefused: With reason ``binding``, ``nonce``, ``token_hash``,
         ``stale``, ``signature``, ``malformed``…
     """
-    if not isinstance(nonce, str) or not nonce:
-        raise ValueError("The hello's proof is checked against the nonce sent.")
+    if not _ascii(nonce):
+        raise ValueError("The hello's proof is checked against the nonce sent: ASCII text.")
     claims, verified = _verified(proof, HELLO_PROOF_TYP, token, jkt, now)
-    said = claims.get("nonce")
-    if not isinstance(said, str) or not hmac.compare_digest(said.encode(), nonce.encode()):
+    if not _same(claims.get("nonce"), nonce):
         raise TokenRefused("nonce", "The proof is over another nonce.")
     return verified
 
