@@ -1,0 +1,152 @@
+---
+title: Team session tokens and proofs
+sidebar_position: 2
+---
+
+# Team session tokens and proofs
+
+A team session is one session where people and several agents talk by
+`@mention`. Three short tokens carry who may do what in it. Each is a compact
+JWS that **ai-agents signs** with its session key pair, and that a runtime
+**verifies where it is presented**, with public keys it already holds: no call
+to anybody per message, per post or per socket.
+
+| Token | `typ` | Audience (`aud`) | Life | Presented to |
+| --- | --- | --- | --- | --- |
+| Mention token | `mention+jwt` | `urn:datalayer:agent:<agent uid>` | 60 s | The runtime of the agent a mention names |
+| Attached token | `attached+jwt` | `urn:datalayer:session:<AGENT_ULID>:<SESSION_ULID>` | 5 min | The runtime holding the session a coding agent is attached to |
+| Revocation notice | `revocation+jwt` | `urn:datalayer:session:<AGENT_ULID>:<SESSION_ULID>` | 60 s | The runtime holding the session |
+
+Every one has the header `{"alg": "EdDSA", "kid": "ai-agents-session-v<N>", "typ": …}`
+and the claims `iss` (`ai-agents`), `aud` (one string), `iat`, `exp` and `jti`.
+The public keys are a JWKS at `GET /api/ai-agents/v1/keys`.
+
+```bash
+pip install "agent-teams[mentions]"
+```
+
+The extra installs `cryptography` (Ed25519). The shapes and constants need
+nothing beyond the standard library.
+
+## The claims
+
+`agent_teams.mentions.tokens` is the one place that says the claim names, the
+audiences and the lifetimes. Each shape is a frozen dataclass.
+
+**`MentionToken`** — what a mention carries to the mentioned agent's runtime.
+It is never the poster's own sign-in.
+
+| Claim | Says |
+| --- | --- |
+| `sub` | The poster's uid |
+| `poster` | `{uid, name, handle}` |
+| `mention` | `{session, message_id, agent_uid, text_sha256}` |
+| `runs_as` | The handle of the account the session's agent is run as |
+| `verified` | Whether ai-agents checked that the poster writes in the session |
+| `jti` | `<session>:<message_id>:<agent_uid>`: presented twice, it is a replay |
+
+**`AttachedToken`** — what a coding agent (Claude Code, Codex, Copilot)
+attached to a session presents. It is bound to a key made on its sponsor's
+machine.
+
+| Claim | Says |
+| --- | --- |
+| `sub` | The attached agent's uid |
+| `scope` | `session:read session:post`, or `session:read` |
+| `cnf` | `{jkt}`: the thumbprint (RFC 7638) of the machine key |
+| `attached` | `{invite, client, name, emoji, sponsor: {uid, name}, runs_as: {kind, handle}, own_account, invite_expires}` |
+| `jti` | The token's own id |
+
+**`RevocationNotice`** — ai-agents tells the runtime to cut attached agents.
+
+| Claim | Says |
+| --- | --- |
+| `reason` | `invite_revoked`, `agent_removed`, `key_removed`, `sponsor_left`, `account_suspended`, `session_ended` or `policy_off` |
+| `invite`, `agent`, `jkt` | What is cut, when named. A notice that names none cuts every attached agent of the session (`session_ended` and `policy_off` only) |
+| `jti` | The notice's own id |
+
+## Verifying
+
+```python
+from agent_teams.mentions.tokens import KEYS_PATH, MentionToken, agent_audience
+from agent_teams.mentions.verifier import PublishedKeys, verify_async
+
+keys = PublishedKeys(ai_agents_url + KEYS_PATH)  # one per process
+
+mention = await verify_async(
+    token, MentionToken, keys=keys, audience=agent_audience(agent_uid)
+)
+if not mention.says(text):
+    ...  # refuse: the token was signed for other words
+```
+
+`verify` and `verify_async` answer the shape or raise `TokenRefused`, whose
+`reason` is one word (`signature`, `algorithm`, `type`, `audience`, `issuer`,
+`expired`, `not_yet`, `life`, `claims`, `key`, `header`, `malformed`) and whose
+message is a sentence that never holds a token or a key.
+
+What is refused:
+
+- any algorithm but EdDSA: `none`, HS256, RS256 and the others, before a key is looked up;
+- a header naming a key of its own (`jwk`, `jku`, `x5u`, `x5c`…);
+- another `typ`: a token of one kind is never read as another;
+- another issuer; an audience that is not exactly the one given (a list is refused);
+- a token that expired or says it was signed in the future, beyond a clock skew of 30 s (60 s at most);
+- a life longer than the kind's; a missing `jti`.
+
+Whether a `jti` was seen before is yours to say.
+
+**The keys.** `PublishedKeys` holds them by `kid`: read once, held 5 minutes,
+read again for a `kid` it does not hold, and at most once every 30 seconds
+whatever the reason. A read that fails keeps the keys held. A `kid` that is
+not the ring's costs no read. With no key at all, every token is refused.
+
+**Speed.** A verification is one Ed25519 check, about a tenth of a
+millisecond, and a thousand of them make one key read. `verify_async` runs the
+check in line and the rare key read in a thread, so the event loop never waits
+on the network.
+
+## Proof of possession
+
+An attached token is useless alone: each use needs a fresh proof signed by
+the machine key (`agent_teams.mentions.proofs`).
+
+```python
+from agent_teams.mentions.proofs import MachineKey, http_proof, hello_proof
+
+key = MachineKey.create(path)      # a new 0600 file in a 0700 folder
+key = MachineKey.read(path)        # or MachineKey.from_seed(seed_from_the_keychain)
+
+# An HTTP call: Authorization: DPoP <token>, and the proof in the DPoP header.
+proof = http_proof(key, method="POST", url=url, token=token)
+
+# The socket hello: over the nonce the runtime sent as its first frame.
+proof = hello_proof(key, nonce=nonce, token=token)
+```
+
+`MachineKey.generate()` makes a key in memory and writes nothing:
+`key.seed()` is the 32 bytes to store where you choose.
+
+The HTTP proof is a DPoP proof (RFC 9449) with EdDSA: `typ` `dpop+jwt`, the
+public key in the header, and the claims `htm`, `htu` (the URL without query
+or fragment), `iat`, `jti` and `ath` (the hash of the token). The hello proof
+has `typ` `hello-proof+jwt` and `nonce` in place of `htm` and `htu`.
+
+On the runtime:
+
+```python
+from agent_teams.mentions.proofs import ReplaySet, new_nonce, verify_hello_proof, verify_http_proof
+
+seen = ReplaySet()                 # one per process
+
+attached = await verify_async(token, AttachedToken, keys=keys, audience=session_audience(session))
+proof = verify_http_proof(dpop, method=method, url=url, token=token, jkt=attached.jkt)
+if seen.seen(proof.replay_key):
+    ...  # refuse: this proof was used already
+```
+
+A proof is refused (`TokenRefused`) when it is by another key than the
+token's `cnf.jkt` (`binding`), for another method or URL (`method`, `url`),
+over another nonce (`nonce`), for another token (`token_hash`), or older than
+60 seconds (`stale`). `ReplaySet` remembers ids for two minutes and at most
+20 000 of them; full, it refuses the next proof rather than forget one early.

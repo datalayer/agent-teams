@@ -6,6 +6,13 @@
 
 # Changelog
 
+## Unreleased
+
+- **A team session's tokens (`agent_teams.mentions.tokens`):** the shapes of what ai-agents signs for a session, each a frozen dataclass: the mention token (`MentionToken`, `mention+jwt`, 60 s, for one agent, one message and one text), the attached token (`AttachedToken`, `attached+jwt`, 5 minutes, for one session, bound to the key of the machine through `cnf.jkt`) and the revocation notice (`RevocationNotice`, `revocation+jwt`, 60 s). The claim names, the audiences (`agent_audience`, `session_audience`), the `typ` values and the lifetimes are said there once; the module imports the standard library only.
+- **Verified where they are presented (`agent_teams.mentions.verifier`):** `verify` and `verify_async` read a token with ai-agents' published keys (`PublishedKeys`: held by `kid`, one read at most every 30 seconds, a failed read keeps the keys held) and refuse, in a sentence (`TokenRefused`), any algorithm but EdDSA, a header naming its own key, another kind, issuer or audience, an expired token, one from the future, a life too long, a missing `jti`. No call per token: a verification is one signature check, about a tenth of a millisecond.
+- **Proof of possession (`agent_teams.mentions.proofs`):** the machine key (`MachineKey`, Ed25519, written only where the caller says), a DPoP proof for an HTTP call (`http_proof`, `verify_http_proof`), a proof over the runtime's nonce for the socket hello (`hello_proof`, `verify_hello_proof`), and a bounded memory of the proofs seen (`ReplaySet`).
+- **The `mentions` extra** installs `cryptography`, imported at the first verification.
+
 ## 1.1.10
 
 - **A team in one session (`agent_teams.mentions`):** who may be named in a session, a mention routed to the agent it names and quoted for it, its answer posted back, the A2A extension a mention is sent with, and a coding agent (Claude Code, Codex) invited into a session with its bridge, its MCP tools and `--drive`. Moved from agent-runtimes, which stays the host: it declares itself in the entry point group `agent_teams.mentions.host`, and this package imports no runtime. `ONLY_FOR`, `RELAYED`, `reader_key` and `only_for_of` are the contract's; The identifiers said on the wire are the contract's constants: the extension `https://datalayer.ai/extensions/agent-teams/v1`, the op `team_mention`, a turn's id `team:<session>:<message>:<agent>`.
