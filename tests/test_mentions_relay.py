@@ -191,3 +191,118 @@ async def test_a_list_not_answered_is_refused_never_guessed(mentions_host: Stand
     assert live.refusals() == [
         "The agents you mention were not run: ai-agents did not say who may be mentioned."
     ]
+
+
+def _counted(*rows: dict[str, Any]) -> list[int]:
+    """Who may be named, each read of it counted (the relay's own read)."""
+    reads: list[int] = []
+
+    async def mentionable_for(live: Any, caller: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        return [dict(row) for row in rows]
+
+    relay.use(mentionable_for=mentionable_for)
+    return reads
+
+
+async def test_a_message_for_other_agents_alone_is_not_its_sessions_own(
+    mentions_host: StandInHost,
+) -> None:
+    researcher = _row("researcher", 1)
+    mentions_host.here = [researcher]
+    reads = _counted(researcher)
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "@researcher look at this", ADA)
+    assert read.elsewhere and read.known == [researcher]
+    # The relay is handed what was read: who may be named is read once a message.
+    relay.relay_mentions(live, "@researcher look at this", ADA, "m1", read=read)
+    while relay._TASKS:
+        await asyncio.gather(*list(relay._TASKS))
+    assert mentions_host.ran_here == [researcher["agent_uid"]]
+    assert len(reads) == 1
+
+
+async def test_a_message_naming_nobody_or_its_own_agent_reads_nothing(
+    mentions_host: StandInHost,
+) -> None:
+    reads = _counted(_row("researcher", 1))
+    live = StandInSession(OWN, SESSION)
+    for text in (
+        "no name, ada@example.com",
+        "@writer go on",
+        "@Writer, and @researcher too",
+        "@researcher first, then @writer.",
+    ):
+        assert await relay.addressed(live, text, ADA) is relay.OWN_AGENT, text
+    assert reads == []
+
+
+async def test_a_plain_word_is_its_sessions_own_agents(mentions_host: StandInHost) -> None:
+    researcher = _row("researcher", 1)
+    reads = _counted(researcher)
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "tell @everyone about it", ADA)
+    assert not read.elsewhere and read.known == [researcher]
+    assert len(reads) == 1
+
+
+async def test_the_name_ai_agents_lists_its_own_agent_under_is_its_own(
+    mentions_host: StandInHost,
+) -> None:
+    asked = _listed(_row("researcher", 1), _row("scribe", 0, agent_uid=OWN))
+    live = StandInSession(OWN, SESSION)
+    assert not (await relay.addressed(live, "@scribe go on", ADA)).elsewhere
+    assert not (await relay.addressed(live, "@scribe and @researcher", ADA)).elsewhere
+    assert (await relay.addressed(live, "@researcher alone", ADA)).elsewhere
+    # Held: ai-agents was asked once for the three.
+    assert len(asked) == 1
+
+
+async def test_an_agent_that_is_away_is_refused_and_its_sessions_own_is_not_run(
+    mentions_host: StandInHost,
+) -> None:
+    mentions_host.offline = {"claude-code", "writer"}
+    reads = _counted()
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "@claude-code fix it", ADA)
+    assert read.elsewhere
+    relay.relay_mentions(live, "@claude-code fix it", ADA, "m1", read=read)
+    while relay._TASKS:
+        await asyncio.gather(*list(relay._TASKS))
+    assert live.refusals() == ["@claude-code is not attached now: it was not run."]
+    assert len(reads) == 1
+
+
+async def test_an_agents_post_and_a_mentions_session_stay_their_sessions_own(
+    mentions_host: StandInHost,
+) -> None:
+    reads = _counted(_row("researcher", 1))
+    live = StandInSession(OWN, SESSION)
+    agent = SimpleNamespace(kind="agent", uid="b")
+    assert await relay.addressed(live, "@researcher hi", agent) is relay.OWN_AGENT
+    live.runs_on = {"kind": RELAYED, "address": "X:Y"}
+    assert await relay.addressed(live, "@researcher hi", ADA) is relay.OWN_AGENT
+    assert reads == []
+
+
+async def test_a_list_not_read_leaves_its_sessions_own_agent_to_answer(
+    mentions_host: StandInHost,
+) -> None:
+    asked: list[str] = []
+
+    async def lister(address: str, bearer: str) -> Any:
+        asked.append(address)
+        raise mentionable.NotListed(503, "ai-agents did not say who may be mentioned.")
+
+    mentionable.use_lister(lister)
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "@researcher hi", ADA)
+    assert not read.elsewhere and read.known is None and read.failed is not None
+    # The relay says why to the poster, and asks nothing again.
+    relay.relay_mentions(live, "@researcher hi", ADA, "m1", read=read)
+    while relay._TASKS:
+        await asyncio.gather(*list(relay._TASKS))
+    assert live.refusals() == [
+        "The agents you mention were not run: ai-agents did not say who may be mentioned."
+    ]
+    assert len(asked) == 1

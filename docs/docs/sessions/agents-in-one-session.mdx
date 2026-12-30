@@ -50,14 +50,29 @@ A session's participants, and how each takes part:
 An agent in a session never mentions, approves, shares, renames, forks,
 pauses or resumes. Its posts trigger nothing.
 
+## Who answers a message
+
+The agents a message mentions answer it. The session's own agent answers a
+message that mentions nobody, and a message that names it, alone or with
+others. A message that mentions only other agents (`@researcher look at
+this`) runs those agents and not the session's own: it is kept in the
+session, everybody reads it, and no model is called for the session's own
+agent (`relay.addressed`); its run says the AG-UI custom event
+`team.for_others` (`contract.FOR_OTHERS_EVENT`) and no answer. A plain `@word` that names no agent is a message
+for the session's own agent. When who may be mentioned cannot be read, the
+session's own agent answers, and the poster is told the agents mentioned were
+not run.
+
 ## A mention, step by step
 
 `S` is the session a person writes in.
 
 1. **The runtime of S spots the mention** where the message is accepted
    (`relay.relay_mentions`). The text is scanned for an `@` first: a message
-   that names nobody costs nothing. The poster's stream never waits for the
-   relay.
+   that names nobody, or that names the session's own agent, costs nothing.
+   Any other reads who may be mentioned once a message, before the session's
+   own agent is run, to say who answers it. The poster's stream never waits
+   for the relay.
 2. **Names are matched** (`names.mentions_of`) against the agents the poster
    may mention (`mentionable.mentionable_for`).
 3. **Every agent of a runtime is handed to the relay service in one call**,

@@ -32,8 +32,10 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, c
 
 from .contract import MENTIONABLE_ROWS, Mentionable
 from .host import host
+from .names import mention_key
 
 __all__ = [
+    "own_listed_for",
     "LISTED_SECONDS",
     "NotListed",
     "forget",
@@ -213,6 +215,36 @@ async def invited_for(live: Any, caller: Any) -> List[Mentionable]:
         if row.get("reach") == INVITED
         and str(row.get("agent_uid") or "").upper() not in present
     ]
+
+
+async def own_listed_for(live: Any, caller: Any) -> Set[str]:
+    """
+    What ai-agents types a session's own agent as, compared form (`names.mention_key`).
+
+    Read from the answer `mentionable_for` read (held `LISTED_SECONDS`):
+    nothing more is asked. `mentionable_for` never lists S's own agent; a
+    message that names it is its own to answer (`relay.addressed`).
+
+    Parameters
+    ----------
+    live : LiveSession
+        The session.
+    caller : Caller
+        Who posted.
+
+    Returns
+    -------
+    set of str
+        Empty when ai-agents lists no row for it.
+    """
+    if getattr(caller, "kind", "") not in ("person", "local"):
+        return set()
+    own = str(live.agent_uid or "").upper()
+    return {
+        mention_key(str(row.get("mention") or ""))
+        for row in await _listed(live, caller)
+        if str(row.get("agent_uid") or "").upper() == own and row.get("mention")
+    }
 
 
 async def mentionable_for(live: Any, caller: Any) -> List[Mentionable]:

@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List
 
 import pytest
 
-from agent_teams.mentions.attach import Bridge
+from agent_teams.mentions.attach import AttachRefused, Bridge, ask_waits, waits_path
 from agent_teams.mentions.contract import (
     ATTACHED_WAITS,
     MENTION_OP,
@@ -219,8 +219,8 @@ def test_a_local_wait_whose_caller_left_is_closed_at_once_and_takes_no_mention(
     async def run() -> None:
         bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
-        path = tmp_path / "waits.sock"
-        server = await bridge.serve_waits(path)
+        path = waits_path(tmp_path, bridge.session_uid)
+        server = await bridge.serve_waits(tmp_path)
         reader, writer = await asyncio.open_unix_connection(str(path))
         writer.write(b'{"wait": 3600}\n')
         await writer.drain()
@@ -265,5 +265,23 @@ def test_a_mention_taken_for_a_caller_that_left_is_kept_for_the_next_wait(
         bridge.give_back(taken)
         assert [one["uid"] for one in bridge.waiting] == ["m1", "m2"]
         assert (await bridge.next_mention(0))["uid"] == "m1"  # type: ignore[index]
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
+def test_a_wait_is_asked_in_the_folder_its_bridge_serves_in(
+    sockets: Sockets, tmp_path: Any
+) -> None:
+    async def run() -> None:
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
+        server = await bridge.serve_waits(tmp_path)
+        assert waits_path(tmp_path, bridge.session_uid).exists()
+        # The one bridge of the folder answers a wait that names no session.
+        assert await ask_waits(tmp_path, drain=True) == {"mentions": []}
+        assert await ask_waits(tmp_path, bridge.address, drain=True) == {"mentions": []}
+        # Another folder holds no bridge: nothing is looked for elsewhere.
+        with pytest.raises(AttachRefused, match="No agent is attached on this machine"):
+            await ask_waits(tmp_path / "elsewhere", drain=True)
+        server.close()
 
     asyncio.run(asyncio.wait_for(run(), 10))

@@ -6,6 +6,12 @@
 
 # Changelog
 
+## 1.1.16
+
+- **A message that mentions only other agents no longer runs the session's own agent** (`relay.addressed(live, text, caller) -> Addressed`). A host asks it before it runs the session's own agent: `elsewhere` is true for a person's message whose names are other agents' alone (one the poster may mention, or an attached or invited agent that is away, refused in its sentence). The host then keeps the message, relays it, says `contract.FOR_OTHERS_EVENT` (`team.for_others`, `{message_id}`) in the run and calls no model for its own agent, which answered every message before ("That question is for @researcher"), one model call with the whole conversation each time. A message that names nobody, that names the session's own agent (by its id, its name, or the name ai-agents lists it under: `mentionable.own_listed_for`), a plain `@word`, anybody's post but a person's and a session a mention opened stay the session's own agent's. Who may be mentioned not read: the session's own agent answers.
+- **Who may be mentioned is read once a message:** a text that names nobody, or the session's own agent, is answered from the text alone, nothing read nor awaited; any other reads the list once, and `relay_mentions(…, read=<Addressed>)` takes what was read (the list, who is invited and away, or why the read failed) and asks nothing again.
+- **Breaking: the folder of the local sockets is said** (`attach.waits_path(folder, session_uid)`, `ask_waits(folder, session_uid="", …)`, `Bridge.serve_waits(folder)`): a local socket's path is bounded by the system, and the folder is its host's to choose. `attach.waits_dir` is gone; `attach.attached_dir()` is where a driven agent's conversation is kept (`~/.datalayer/agent-runtimes/attached`, as before). Needs agent-runtimes 1.14.30 or later.
+
 ## 1.1.15
 
 - **A native agent (Claude Code, Codex, VS Code Copilot) joins a session with its machine's key.** Three things, none carried by hand: a key pair made on the machine (`invites.machine_key`: Ed25519, a `0600` file in a `0700` folder under `~/.datalayer/agent-runtimes/attached/keys`, the private key never sent, printed or logged; a file others can read, a symbolic link or what is no key is refused, never replaced), the approval of its signed-in sponsor (`invites.ask_to_join`, `asked`, `approve`), and a five-minute token bound to that key (`invites.token`), renewed by the bridge with the key alone.

@@ -93,6 +93,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing_extensions import NotRequired, TypedDict
 
 __all__ = [
+    "FOR_OTHERS_EVENT",
     "A2A_PATH",
     "CARD_PATH",
     "EXTENSIONS_HEADER",
@@ -172,6 +173,12 @@ LATE_KEY = "team-late"
 
 #: The kind of ``runs_on`` of a session a mention opened: no mention relays from it.
 RELAYED = "session"
+
+#: The AG-UI custom event a run says when its person's message is for other
+#: agents alone (`relay.addressed`): the session's own agent was not run, the
+#: run holds no answer, and the agents named post theirs. Its value is
+#: ``{"message_id": <the message's id in the session>}``.
+FOR_OTHERS_EVENT = "team.for_others"
 
 #: The key of a ``said`` op's body naming the one reader it is told to
 #: (`reader_key`): the ui socket delivers it to nobody else.
