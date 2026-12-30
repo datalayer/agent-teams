@@ -86,7 +86,7 @@ def test_a_frame_names_its_one_reader() -> None:
 
 
 def test_a_turn_is_keyed_by_session_message_and_agent() -> None:
-    assert turn_key("A:S", "m1", "B") == "nexus:A:S:m1:B"
+    assert turn_key("A:S", "m1", "B") == "team:A:S:m1:B"
 
 
 def test_the_package_imports_no_runtime_and_no_part_by_itself() -> None:

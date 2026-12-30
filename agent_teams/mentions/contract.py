@@ -27,8 +27,8 @@ imports it, and it changes only as a whole.
   `only_for_of`) and the kind of a session a mention opened (`RELAYED`).
 
 The identifiers said on the wire (`EXTENSION_URI`, `MENTION_OP`,
-`TURN_KEY`) are the ones ai-agents and the web page say too: they change
-only together with them.
+`TURN_KEY`, `LATE_KEY`) are said here once: ai-agents, the web page and
+every bridge say the same.
 
 **Over A2A.** ai-agents hands a mention to the agent it names over A2A, as
 its poster (`agent_teams.mentions.a2a`): ``message/send`` or
@@ -97,6 +97,7 @@ __all__ = [
     "MentionMetadata",
     "mention_extension",
     "AGENT",
+    "LATE_KEY",
     "ONLY_FOR",
     "RELAYED",
     "TURN_KEY",
@@ -148,13 +149,16 @@ __all__ = [
 #: The kind of an author, and of a caller, that is an agent in another's session.
 AGENT = "agent"
 
-#: The A2A extension an agent speaks to post into a session of another runtime
-#: (the wire's own identifier, as ai-agents sends it).
-EXTENSION_URI = "https://datalayer.ai/extensions/nexus/v1"
+#: The A2A extension an agent speaks to post into a session of another runtime,
+#: as ai-agents activates it.
+EXTENSION_URI = "https://datalayer.ai/extensions/agent-teams/v1"
 
-#: What leads the id of a mention's turn, one per (session, message, agent)
-#: (the wire's own identifier, as the turns are kept under).
-TURN_KEY = "nexus"
+#: What leads the id of a mention's turn, one per (session, message, agent).
+TURN_KEY = "team"
+
+#: What leads the id of the notice told when an attached agent answers a
+#: mention past its deadline: ``<LATE_KEY>-<mention uid>-<agent uid>``.
+LATE_KEY = "team-late"
 
 #: The kind of ``runs_on`` of a session a mention opened: no mention relays from it.
 RELAYED = "session"
@@ -203,9 +207,9 @@ REACHES: tuple[str, ...] = ("runtime", "a2a", "attached")
 Client = Literal["claude-code", "codex", "copilot", "other"]
 CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
 
-#: The ui socket's ``meta`` op that hands a mention to an attached agent (the
-#: wire's own identifier, as every bridge reads it).
-MENTION_OP = "nexus_mention"
+#: The ui socket's ``meta`` op that hands a mention to an attached agent, as
+#: every bridge reads it.
+MENTION_OP = "team_mention"
 #: How long a mentioned attached agent has to answer before its working line ends.
 MENTION_DEADLINE_S = 600
 #: The mentions waiting for one attached agent behind the one it works on;

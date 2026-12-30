@@ -112,7 +112,7 @@ def test_an_attached_agent_is_stamped_with_its_client_and_sponsor() -> None:
 
 def test_the_attached_kinds_and_deadlines_hold_together() -> None:
     """The attached kinds and deadlines are consistent."""
-    assert ATTACHED == "attached" and MENTION_OP == "nexus_mention"
+    assert ATTACHED == "attached" and MENTION_OP == "team_mention"
     assert REACHES == ("runtime", "a2a", "attached")
     assert "claude-code" in CLIENTS and "a2a" not in CLIENTS
     assert INVITE_CODE_S < ATTACHED_TOKEN_S < MENTION_DEADLINE_S * 2

@@ -9,7 +9,7 @@
 session's ui socket with the attached token (the host's `listen`, what
 ``agent sessions join`` reads), and:
 
-- keeps each mention handed to its agent (the ``nexus_mention`` op whose
+- keeps each mention handed to its agent (the ``team_mention`` op whose
   ``to`` is its uid), once, until it is answered or its deadline passes;
 - hands the next one to whoever waits (`next_mention`): the coding agent's
   ``session_wait`` tool, ``agent sessions wait`` (a hook) through a local
