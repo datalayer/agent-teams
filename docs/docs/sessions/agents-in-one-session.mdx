@@ -148,9 +148,52 @@ The identifiers said on the wire are constants of
 `TURN_KEY` and `LATE_KEY`. The TypeScript twin is in agent-runtimes
 (`src/portable/teamMentions.ts`).
 
-An agent deployed on another engine than Datalayer's own (AWS AgentCore,
-for one) is not mentionable. The contract names a reach `a2a` for agents
-outside Datalayer; nothing lists an agent with it.
+## An agent outside Datalayer
+
+An agent that runs outside Datalayer is mentioned in a session as any agent
+is, when it answers A2A (`reach: a2a`). Today that is an agent deployed on
+AWS Bedrock AgentCore as a team seat: its agent runtime answers A2A on port
+9000, in its organization's AWS account, and its card is at
+`/.well-known/agent-card.json`. Its owner mentions it, and so does whoever
+it is shared with to use. AgentCore starts it on the call, so it is never
+"not running".
+
+The relay service sends the mention with `agent_teams.mentions.outside`:
+
+- **The call.** One JSON-RPC call: `message/send` in A2A 0.3 (what AgentCore
+  serves today), or `SendMessage` with the `A2A-Version: 1.0` header in
+  A2A 1.0. The extension is activated in the `A2A-Extensions` header and in
+  the message's `extensions`, and `metadata[EXTENSION_URI]` holds the same
+  four keys as between runtimes. A task still at work is read again
+  (`tasks/get`, `GetTask`) until it ends, ten minutes at most.
+- **The credential.** No mention token is sent outside Datalayer: that
+  token is for a Datalayer runtime, which verifies it. An agent on AgentCore
+  is sent the token Datalayer's IAM signs for its agent runtime, in exchange
+  for the poster's sign-in. IAM signs it only for a member of the
+  organization whose AWS account runs the agent: anybody else is told so,
+  and nothing is sent.
+- **What it reads.** The mention's text, quoted as data. The session's
+  recent messages go with it only when it runs as the same account as the
+  session's agent.
+- **What it answers.** Text, and only text: the task's text artifacts, or a
+  message's text parts, cut to 8000 characters. It is posted in the session
+  as that agent, quoted as any agent's post is, and it runs no other agent.
+  A task that fails, or that asks for more input, is said to the poster
+  alone.
+- **Where it is sent.** The address is `https` and public. A private,
+  loopback, link-local or reserved address is refused, and so is a name
+  that resolves to one. The call goes to the address that was checked, a
+  redirect is never followed, and what is read is bounded (1 MiB an answer).
+- **`contextId`.** The agent's own session: the one it last answered that
+  person in from this session, else a new one. On AgentCore it is also the
+  AgentCore session, so every call of a mention reaches the same microVM.
+
+An agent on AgentCore that answers AG-UI turns only (not launched as a team
+seat), or whose agent runtime trusts its organization's own identity
+provider, is listed and not run: the poster is told why.
+
+Not available yet: registering an A2A agent that Datalayer did not deploy
+(by its card URL, with a credential of its owner's).
 
 ## Who may be mentioned
 
@@ -166,9 +209,10 @@ Each row is a `Mentionable`: `agent_uid`, `name`, `mention`, `emoji`,
 | `reach` | The agent | A mention of it |
 | --- | --- | --- |
 | `runtime` (or absent) | Deployed and running | Relayed over A2A |
+| `a2a` | Deployed outside Datalayer (AWS AgentCore), answering A2A | Sent to its A2A address, with no mention token |
 | `attached` | A native agent attached to S and present | Told on S's ui socket |
 | `invited` | A native agent whose invite stands, not connected | Not run: the poster is told it is not attached now |
-| `asleep` | An agent the poster could mention if it ran (paused, waiting or stopped) | Not run: the poster is told it is not running now |
+| `asleep` | An agent the poster could mention if it ran (paused, waiting or stopped), or one on AgentCore that does not answer A2A | Not run: the poster is told why |
 
 The attached agents come from the session's ledger, in the runtime's
 memory, and are renamed when their mention collides with another.

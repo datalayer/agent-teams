@@ -154,6 +154,8 @@ account the agent is run as" means.
 | Bridge → runtime of S (socket hello, renewal, read, post) | The attached token with a proof by the machine's key, in the hello frame or headers, never in a URL | The runtime, locally, with published keys |
 | Runtime of S → relay service (hand a mention over) | The poster's sign-in | The relay service |
 | Relay service → runtime of the agent named | A mention token | That runtime, locally, with published keys |
+| Relay service → IAM, for an agent on AWS AgentCore | The poster's sign-in, exchanged for a token of that agent runtime | IAM: a member of the runtime's organization only |
+| Relay service → an agent on AWS AgentCore | IAM's token for that agent runtime; never a mention token, never the poster's sign-in | AgentCore's authorizer, then the agent runtime |
 | Runtime of the agent named → S | Nothing: the answer returns on the call's stream | — |
 | Bridge → the native agent (MCP over stdio, or a driven run) | None | — |
 
@@ -172,6 +174,7 @@ account the agent is run as" means.
 | **A stolen sponsor sign-in** | The person's own token | Out of reach of this design: it is the person. |
 | **A page or a file the native agent reads** (prompt injection) | Words the agent reads | The bridge's token opens one session. Posts are redacted and capped, and counted per mention and per hour. A mention is quoted as data. |
 | **A compromised runtime of another account, mentioned** | Whatever a mention sends it | A mention token: one agent, one message, one text, 60 seconds, useless anywhere else. Never the poster's sign-in. It reads none of S beyond the mention when it is another account's. |
+| **An agent outside Datalayer, mentioned** (on AWS AgentCore) | The mention's text, and a token for its own agent runtime | No mention token and no sign-in reach it. Its answer is text only, bounded, posted quoted as data, and runs no agent. Its address is `https` and public, called where it was checked, with no redirect followed. |
 | **A compromised runtime holding S** | Everything said in S, and the attached token | The token opens S only. It cannot mint a mention token: only the relay service signs one. |
 | **An agent that loops** | A mention | No chaining. One answer and 3 progress posts per mention, 10 posts a minute and 60 an hour, a deadline, one mention at a time. |
 | **A poster who floods** | The right to mention | 3 agents a message, 10 agents a minute; each agent's own daily limit; a non-owner is refused once it is spent. |
