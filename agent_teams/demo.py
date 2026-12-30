@@ -4,16 +4,16 @@
 
 """A demo team, deployed on Datalayer under the signed-in person's account.
 
-The landing's anonymous page shows a team of two applications: Sales, which
+The landing's anonymous page shows a team of two agents: Sales, which
 runs in the visitor's browser, and Accounting, which has to run in the cloud.
 A team spec says which is which (agentspecs ``teams``: each member's
 ``runs_in``, and who ``talks_to`` whom). This module deploys every member that
 runs on a runtime: one cloud runtime per member, created as the person, named
 for the team and the member so that the next deploy finds it again, and
-configured with the member's application served over A2A — the runtime's
-``POST /api/v1/apps/configure`` with ``a2a: true``, the call
-``agent apps run <app> --cloud --a2a`` makes, plus the field that opens the
-application to the landing's visitors (:data:`VISITORS_FIELD`).
+configured with the member's agent served over A2A — the runtime's
+``POST /api/v1/agents/configure`` with ``a2a: true``, the call
+``agent agents run <agent> --cloud --a2a`` makes, plus the field that opens the
+agent to the landing's visitors (:data:`VISITORS_FIELD`).
 
 What is read and what is launched goes through agent-runtimes' client — the
 Datalayer client, extended with runtimes — and its launch helpers (the
@@ -37,7 +37,7 @@ from datalayer_core.cli.commands.orchestration_common import OrchestrationComman
 #: The team the landing shows.
 DEMO_TEAM = "sales-and-accounting"
 
-#: The ``/api/v1/apps/configure`` field that opens the served application to
+#: The ``/api/v1/agents/configure`` field that opens the served agent to
 #: the landing's visitors. One constant, so it follows the runtime's name for it.
 VISITORS_FIELD = "visitors"
 
@@ -59,14 +59,14 @@ MAGIC_API_KEY_ENV = "DATALAYER_MAGIC_API_KEY"
 #: How long a new runtime has to answer before it is given back.
 READY_TIMEOUT = 300.0
 
-#: The runtime's A2A route for an application, under its agent-runtimes base.
-A2A_ROUTE = "/api/v1/a2a/agents/{app}/"
+#: The runtime's A2A route for an agent, under its agent-runtimes base.
+A2A_ROUTE = "/api/v1/a2a/agents/{agent}/"
 
-#: The agentspec a new runtime starts with before the application replaces it
-#: (agent-runtimes' ``BOOTSTRAP_AGENT_SPEC_ID``, what ``agent apps run`` starts with).
-BOOTSTRAP_AGENT_SPEC_ID = "example-simple"
+#: The agentspec a new runtime starts with before the agent replaces it
+#: (agent-runtimes' ``BOOTSTRAP_AGENT_SPEC_ID``, what ``agent agents run`` starts with).
+BOOTSTRAP_AGENT_SPEC_ID = "assistant"
 
-#: The agent a runtime holds, which the application is configured on.
+#: The agent a runtime holds, which the agent is configured on.
 RUNTIME_AGENT = "default"
 
 NOT_SIGNED_IN = "Not signed in to Datalayer: run `datalayer signin`, or set DATALAYER_API_KEY."
@@ -90,9 +90,9 @@ def runtime_name(team_id: str, member_id: str) -> str:
     return f"{RUNTIME_PREFIX}-{team_id}-{member_id}"
 
 
-def a2a_address(base: str, app_id: str) -> str:
-    """Where a runtime serves an application over A2A."""
-    return base.rstrip("/") + A2A_ROUTE.format(app=app_id)
+def a2a_address(base: str, agent_id: str) -> str:
+    """Where a runtime serves an agent over A2A."""
+    return base.rstrip("/") + A2A_ROUTE.format(agent=agent_id)
 
 
 def card_address(address: str) -> str:
@@ -107,14 +107,14 @@ def card_address(address: str) -> str:
 
 @dataclass
 class Member:
-    """A member of the demo team, and the application it is."""
+    """A member of the demo team, and the agent it is."""
 
     id: str
     runs_in: str
-    app_id: str = ""
+    agent_id: str = ""
     name: str = ""
     emoji: str = ""
-    #: The Appspec, as its file holds it: what the runtime is configured with.
+    #: The agent spec, as its file holds it: what the runtime is configured with.
     document: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -158,11 +158,11 @@ class DemoTeam:
 
 def _agentspecs() -> Any:
     try:
-        import agentspecs.apps as apps
+        import agentspecs.agents as agents
         import agentspecs.teams as teams
     except ImportError as error:
         raise OrchestrationCommandError(NEEDS_DEMO_EXTRA) from error
-    return teams, apps
+    return teams, agents
 
 
 def _id_of(ref: str) -> tuple[str, str]:
@@ -171,34 +171,34 @@ def _id_of(ref: str) -> tuple[str, str]:
 
 
 def read_team(team_id: str) -> DemoTeam:
-    """The team spec and the Appspec of each member it hosts, from agentspecs."""
-    teams, apps = _agentspecs()
+    """The team spec and the agent spec of each member it hosts, from agentspecs."""
+    teams, agents = _agentspecs()
     spec = teams.get_team(team_id)
     if spec is None:
         raise OrchestrationCommandError(f"agentspecs has no team '{team_id}'.")
-    documents = apps.load_raw_apps()
+    documents = agents.load_raw_agents()
     members: list[Member] = []
     for agent in spec.agents:
         place = getattr(agent.runs_in, "value", agent.runs_in) or ""
         member = Member(id=agent.id, runs_in=str(place), name=agent.name or agent.id)
         if member.hosted:
-            if not agent.app:
+            if not agent.agent:
                 raise OrchestrationCommandError(
-                    f"{spec.name}: {agent.id} runs on a runtime and names no application."
+                    f"{spec.name}: {agent.id} runs on a runtime and names no agent."
                 )
-            identity, version = _id_of(agent.app)
+            identity, version = _id_of(agent.agent)
             document = documents.get(identity)
             if document is None:
                 raise OrchestrationCommandError(
-                    f"{spec.name}: {agent.id} is the application '{identity}', "
+                    f"{spec.name}: {agent.id} is the agent '{identity}', "
                     "which agentspecs does not have."
                 )
             if version and str(document.get("version")) != version:
                 raise OrchestrationCommandError(
-                    f"{spec.name}: {agent.id} is {agent.app}, and agentspecs has "
+                    f"{spec.name}: {agent.id} is {agent.agent}, and agentspecs has "
                     f"{identity}:{document.get('version')}."
                 )
-            member.app_id = identity
+            member.agent_id = identity
             member.name = agent.name or str(document.get("name") or agent.id)
             member.emoji = str(document.get("emoji") or "")
             member.document = document
@@ -433,8 +433,8 @@ def check_credits(left: float | None, cost: float, runtimes: int, minutes: int) 
 
 
 def configure_body(member: Member, base: str) -> dict[str, Any]:
-    """What the runtime is configured with: the application, served over A2A, open to visitors."""
-    return {"app": member.document, "a2a": True, "public_url": base, VISITORS_FIELD: True}
+    """What the runtime is configured with: the agent, served over A2A, open to visitors."""
+    return {"agentspec": member.document, "a2a": True, "public_url": base, VISITORS_FIELD: True}
 
 
 def wait_until_ready(
@@ -445,7 +445,7 @@ def wait_until_ready(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> bool:
-    """Whether the runtime's agent is up before the timeout: the one the application replaces."""
+    """Whether the runtime's agent is up before the timeout: the one the agent replaces."""
     deadline = clock() + timeout
     while clock() < deadline:
         try:
@@ -461,16 +461,16 @@ def wait_until_ready(
 
 
 def configure(cloud: Any, member: Member, base: str) -> dict[str, Any]:
-    """Configure a runtime with a member's application; what it served, or the refusal in words."""
+    """Configure a runtime with a member's agent; what it served, or the refusal in words."""
     response = cloud.request(
-        "POST", f"{base}/api/v1/apps/configure", json=configure_body(member, base), timeout=120.0
+        "POST", f"{base}/api/v1/agents/configure", json=configure_body(member, base), timeout=120.0
     )
     if response.status_code == 422:
         detail = response.json().get("detail") or {}
         problems = detail.get("problems") if isinstance(detail, dict) else [str(detail)]
         raise OrchestrationCommandError(
             f"The runtime refused {member.label}: "
-            + " ".join(problems or ["the application is not valid."])
+            + " ".join(problems or ["the agent is not valid."])
         )
     if response.status_code >= 300:
         raise OrchestrationCommandError(

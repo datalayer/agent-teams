@@ -93,7 +93,7 @@ datalayer = [
     "datalayer_core>=1.2.12",
 ]
 # The landing's demo team (`agent-teams demo deploy|status|url|stop`): the
-# team and application specs, and agent-runtimes' client and launch helpers,
+# team and agent specs, and agent-runtimes' client and launch helpers,
 # which reserve the runtime and serve the application over A2A. Not in
 # `datalayer`: agent-runtimes depends on this package.
 demo = [
@@ -102,8 +102,10 @@ demo = [
     # reads whether a runtime is unmetered.
     # 1.8.0: the launch helpers are agent_runtimes.agent (renamed, no alias),
     # and the CLI is `agent`.
-    "agent-runtimes>=1.8.0",
-    "agentspecs>=0.0.37",
+    # 1.14.24: a runtime is configured at /api/v1/agents/configure with `agentspec`.
+    # agentspecs 0.5.49: the agents are `agentspecs.agents`, a member names its `agent`.
+    "agent-runtimes>=1.14.24",
+    "agentspecs>=0.5.49",
 ]
 all = [
     "agent_teams[pydantic-ai,a2a,mcp,mentions,datalayer]",
