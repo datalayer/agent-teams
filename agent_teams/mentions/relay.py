@@ -4,9 +4,18 @@
 
 """A person's mention of an agent, relayed by ai-agents, its answer posted where it was named.
 
-A person writes ``@researcher …`` in session S (of another agent). As S's turn
-is accepted, `relay_mentions` schedules one task beside it — never holding up
-the poster's stream, and costing nothing when the text names nobody:
+A person writes ``@researcher …`` in session S (of another agent). The agents
+the message names answer it; S's own agent answers when it names nobody, or
+names S's own agent (alone or with others). Before S's own agent is run,
+`addressed` says whether the message is for other agents alone: then S's own
+agent is not run at all (no model call), the message is kept in S and the
+agents named run. A text that names nobody, or that names S's own agent, is
+answered from the text alone; any other reads who may be named, once, and
+hands the list on to the relay.
+
+As the message is accepted, `relay_mentions` schedules one task beside it —
+never holding up the poster's stream, and costing nothing when the text names
+nobody:
 
 - the agents the poster may mention are read once (`MentionableFor`: ai-agents'
   list, and the agents attached to S), and the names matched against
@@ -45,7 +54,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Set
+from typing import Any, AsyncIterator, Dict, List, NamedTuple, Optional, Set
 
 from .contract import (
     CONTEXT_MESSAGES,
@@ -70,7 +79,10 @@ from .names import mention_key, mentions_of, named_in
 from .safeguards import not_attached
 
 __all__ = [
+    "Addressed",
+    "OWN_AGENT",
     "Refused",
+    "addressed",
     "answered",
     "forget",
     "posting_lock",
@@ -195,6 +207,94 @@ def tell_working(live: Any, working: Optional[AgentWorking], *, uid: str = "") -
         logger.warning("Session %s: an agent at work was not told: %s", live.uid, error)
 
 
+class Addressed(NamedTuple):
+    """Who a person's message is for in S, and what was read to say so."""
+
+    #: Whether it names other agents alone: S's own agent is then not run.
+    elsewhere: bool
+    #: Who the poster may mention, when it was read; ``None`` when it was not.
+    known: Optional[List[Mentionable]] = None
+    #: Who is invited into S and away, read with ``known``.
+    invited: Optional[List[Mentionable]] = None
+    #: Why who may be mentioned was not read, when the read failed.
+    failed: Optional[BaseException] = None
+
+
+#: A message S's own agent answers, nothing read.
+OWN_AGENT = Addressed(False)
+
+
+def _own_listed_for() -> Any:
+    """What ai-agents types S's own agent as (`mentionable.own_listed_for`), or the test's nobody."""
+    if "mentionable_for" in _HOOKS:
+        # Who may be named stands in: ai-agents' answer was not read.
+        async def nothing(live: Any, caller: Any) -> Set[str]:
+            return set()
+
+        return nothing
+    from .mentionable import own_listed_for
+
+    return own_listed_for
+
+
+async def addressed(live: Any, text: str, caller: Any) -> Addressed:
+    """
+    Say whether a person's message in a held session is for other agents alone.
+
+    S's own agent answers (``elsewhere`` false) a message that names nobody,
+    that names S's own agent, alone or with others, that only says a plain
+    ``@word`` no agent is typed as, that anybody but a person posted, and
+    any message of a session a mention opened: each as it always did. Only a
+    message whose names are other agents' (one the poster may mention, or
+    an attached or invited agent that is away, refused in its sentence) is
+    for them alone. When who may be mentioned is not read, S's own agent
+    answers: nothing more runs than the poster asked.
+
+    A text that names nobody, or S's own agent by its id or name, is
+    answered with nothing read nor awaited. Any other reads who may be
+    mentioned once; hand the answer to `relay_mentions`, which reads nothing
+    again.
+
+    Parameters
+    ----------
+    live : LiveSession
+        The session the message is posted in (S).
+    text : str
+        What it says.
+    caller : Caller
+        Who posts it.
+
+    Returns
+    -------
+    Addressed
+        Whether S's own agent is left out, and what was read.
+    """
+    names = named_in(text)
+    if not names:
+        return OWN_AGENT
+    if (live.runs_on or {}).get("kind") == RELAYED or not host().runs_mentions(caller):
+        return OWN_AGENT
+    own = _own_mentions(live)
+    if any(name in own for name in names):
+        return OWN_AGENT
+    try:
+        known = list(await _mentionable_for()(live, caller))
+        own_listed = set(await _own_listed_for()(live, caller))
+    except Exception as error:  # noqa: BLE001 - not read: S's own agent answers, the relay says why
+        return Addressed(False, failed=error)
+    try:
+        # The rows of the same answer, held: nothing more is asked.
+        invited = list(await _invited_for()(live, caller))
+    except Exception:  # noqa: BLE001 - only a sentence rides on it
+        invited = []
+    if any(name in own_listed for name in names):
+        return Addressed(False, known, invited)
+    if mentions_of(text, known, own=live.agent_uid):
+        return Addressed(True, known, invited)
+    away = _away(live, invited) - own - own_listed
+    return Addressed(any(name in away for name in names), known, invited)
+
+
 def relay_mentions(
     live: Any,
     text: str,
@@ -202,6 +302,7 @@ def relay_mentions(
     message_uid: str,
     *,
     turn: "Optional[asyncio.Task[Any]]" = None,
+    read: Optional[Addressed] = None,
 ) -> None:
     """
     Relay the mentions of a person's message in a held session; never blocks.
@@ -220,6 +321,9 @@ def relay_mentions(
         The task of a turn S does not hold as its own (an AG-UI run, in its
         request's task): the answers are posted once it is over too. S's own
         turns (`LiveSession._task`, its chats' runs) are waited for anyway.
+    read : Addressed, optional
+        What `addressed` read for this message: who may be mentioned is not
+        read again.
     """
     if (live.runs_on or {}).get("kind") == RELAYED or not message_uid:
         return
@@ -229,7 +333,7 @@ def relay_mentions(
     # The poster's token, read in their request: what ai-agents is asked with.
     bearer = host().bearer_of(caller)
     task = asyncio.get_running_loop().create_task(
-        _relayed(live, text, caller, message_uid, bearer, turn)
+        _relayed(live, text, caller, message_uid, bearer, turn, read or OWN_AGENT)
     )
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
@@ -242,10 +346,13 @@ async def _relayed(
     message_uid: str,
     bearer: str,
     asked_in: "Optional[asyncio.Task[Any]]" = None,
+    read: Addressed = OWN_AGENT,
 ) -> None:
     """The mentions of one message: read who may be named once, hand them off."""
     try:
-        known = list(await _mentionable_for()(live, caller))
+        if read.failed is not None:
+            raise read.failed
+        known = read.known if read.known is not None else list(await _mentionable_for()(live, caller))
     except Exception as error:  # noqa: BLE001 - said, never raised in the background
         logger.warning(
             "Session %s: mentions not read: %s", live.uid, host().redact(str(error))
@@ -259,11 +366,13 @@ async def _relayed(
     is_served_here, one_here = host().is_served_here, host().one_here
     found = mentions_of(text, known, own=live.agent_uid)
     _refuse_over_the_cap(live, text, known, found, caller)
-    try:
-        # The rows of the same answer, held: nothing more is asked.
-        invited = list(await _invited_for()(live, caller))
-    except Exception:  # noqa: BLE001 - only a sentence rides on it
-        invited = []
+    invited = read.invited
+    if invited is None:
+        try:
+            # The rows of the same answer, held: nothing more is asked.
+            invited = list(await _invited_for()(live, caller))
+        except Exception:  # noqa: BLE001 - only a sentence rides on it
+            invited = []
     _refuse_unknown(live, text, known, caller, invited)
     attached = [agent for agent in found if agent.get("reach") == "attached"]
     # A machine's own agent not deployed: ai-agents cannot reach it, it runs here.
@@ -311,7 +420,8 @@ def _refuse_over_the_cap(
 
 
 def _own_mentions(live: Any) -> Set[str]:
-    """What S's own agent is typed as: it answers every message anyway."""
+    """What S's own agent is typed as, by its id and its name: a message that
+    names it is its own to answer, and it is never said away."""
     from .mentionable import mention_of
 
     names = {str(getattr(live, "agent_id", "") or "")}
@@ -345,13 +455,18 @@ def _refuse_unknown(
     unknown = [name for name in named_in(text) if name not in usable]
     if not unknown:
         return
-    meant = (
-        host().offline_mentions(live)
-        | {mention_key(agent["mention"]) for agent in invited or []}
-    ) - _own_mentions(live)
+    meant = _away(live, invited or []) - _own_mentions(live)
     for name in unknown:
         if name in meant:
             tell_refused(live, caller, not_attached(name))
+
+
+def _away(live: Any, invited: List[Mentionable]) -> Set[str]:
+    """What the attached agents that are away are typed as: S's own that are
+    away and the native agents' names (the host's `offline_mentions`), and
+    those ai-agents lists as invited into S and away here.
+    """
+    return host().offline_mentions(live) | {mention_key(agent["mention"]) for agent in invited}
 
 
 def tell_refused(live: Any, caller: Any, sentence: str) -> None:

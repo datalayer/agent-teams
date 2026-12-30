@@ -65,7 +65,7 @@ __all__ = [
     "RENEW_RETRY_S",
     "WAIT_MAX_S",
     "ask_waits",
-    "waits_dir",
+    "attached_dir",
     "waits_path",
 ]
 
@@ -555,21 +555,23 @@ class Bridge:
 
     # --- the local socket of `agent sessions wait` -----------------------------------------
 
-    async def serve_waits(self, path: Optional[Path] = None) -> Any:
+    async def serve_waits(self, folder: Path) -> Any:
         """
         Answer ``agent sessions wait`` on a local socket, only this user's.
 
         Parameters
         ----------
-        path : Path, optional
-            The socket; `waits_path` of the session unsaid.
+        folder : Path
+            The folder the socket is served in (`waits_path`), the one
+            `ask_waits` is given: short, a local socket's path being
+            bounded by the system, and the user's own.
 
         Returns
         -------
         asyncio.AbstractServer
             The server, serving.
         """
-        where = path or waits_path(self.session_uid)
+        where = waits_path(folder, self.session_uid)
         where.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(where.parent, 0o700)
         with contextlib.suppress(FileNotFoundError):
@@ -633,36 +635,45 @@ class Bridge:
         return server
 
 
-def waits_dir() -> Path:
-    """Where the bridges on this machine answer ``agent sessions wait``."""
+def attached_dir() -> Path:
+    """Where the agents attached on this machine keep what outlives a run (a
+    driven agent's conversation): never a socket, whose folder is said."""
     return Path.home() / ".datalayer" / "agent-runtimes" / "attached"
 
 
-def waits_path(session_uid: str) -> Path:
+def waits_path(folder: Path, session_uid: str) -> Path:
     """
     The local socket of the bridge attached to a session.
 
     Parameters
     ----------
+    folder : Path
+        The folder the bridges of this machine serve in.
     session_uid : str
         The session's ULID.
 
     Returns
     -------
     Path
-        ``~/.datalayer/agent-runtimes/attached/<SESSION_ULID>.sock``.
+        ``<folder>/<SESSION_ULID>.sock``.
     """
-    return waits_dir() / f"{session_uid.upper()}.sock"
+    return folder / f"{session_uid.upper()}.sock"
 
 
 async def ask_waits(
-    session_uid: str = "", *, drain: bool = False, wait: float = WAIT_MAX_S
+    folder: Path,
+    session_uid: str = "",
+    *,
+    drain: bool = False,
+    wait: float = WAIT_MAX_S,
 ) -> Dict[str, Any]:
     """
     Ask the bridge of a session for its next mention, or all it holds.
 
     Parameters
     ----------
+    folder : Path
+        The folder the bridges of this machine serve in (`Bridge.serve_waits`).
     session_uid : str
         The session; ``""`` when one bridge alone runs on this machine.
     drain : bool
@@ -681,9 +692,9 @@ async def ask_waits(
         No bridge runs for it, or several run and none is named.
     """
     if session_uid:
-        path = waits_path(session_uid.rpartition(":")[2])
+        path = waits_path(folder, session_uid.rpartition(":")[2])
     else:
-        found = sorted(waits_dir().glob("*.sock")) if waits_dir().exists() else []
+        found = sorted(folder.glob("*.sock")) if folder.exists() else []
         if len(found) != 1:
             raise AttachRefused(
                 "No agent is attached on this machine: `agent sessions attach <address>`."

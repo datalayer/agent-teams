@@ -87,7 +87,7 @@ from typing import (
     Sequence,
 )
 
-from .attach import AttachRefused, Bridge, waits_dir
+from .attach import AttachRefused, Bridge, attached_dir
 from .contract import MAX_POST_CHARS, AttachedMention
 from .envelope import context_lines
 from .host import host
@@ -207,7 +207,7 @@ def codex_state_path(address: str, where: Optional[Path] = None, driver: str = "
     address : str
         The session's address, ``<AGENT>:<SESSION>``.
     where : Path, optional
-        The folder; `attach.waits_dir` unsaid.
+        The folder; `attach.attached_dir` unsaid.
     driver : str
         One of `DRIVERS`.
 
@@ -221,7 +221,7 @@ def codex_state_path(address: str, where: Optional[Path] = None, driver: str = "
         raise ValueError(f"{address!r} is no session address.")
     if driver not in DRIVERS:
         raise ValueError(f"No agent {driver!r} is driven.")
-    return (where or waits_dir()) / f"{session}.{driver}.json"
+    return (where or attached_dir()) / f"{session}.{driver}.json"
 
 
 def _recalled(path: Path, address: str, cwd: Path) -> Dict[str, str]:
@@ -822,7 +822,7 @@ async def drive(
     clock : callable, optional
         The wall clock, epoch seconds; the bridge's unsaid.
     state : Path, optional
-        The folder the session's Codex conversation is kept in; `attach.waits_dir` unsaid.
+        The folder the session's Codex conversation is kept in; `attach.attached_dir` unsaid.
     driver : str
         One of `DRIVERS`.
     local : Local, optional
