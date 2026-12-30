@@ -6,6 +6,10 @@
 
 # Changelog
 
+## Unreleased
+
+- **The demo team reads the catalogue as it is published (`agent-teams demo`):** a member names its `agent`, read from `agentspecs.agents`; a runtime is configured at `/api/v1/agents/configure` with `agentspec`, and starts with the `assistant` spec. Needs `agent-runtimes>=1.14.24` and `agentspecs>=0.5.49` (the `demo` extra).
+
 ## 1.1.11
 
 - **A team session's tokens (`agent_teams.mentions.tokens`):** the shapes of what ai-agents signs for a session, each a frozen dataclass: the mention token (`MentionToken`, `mention+jwt`, 60 s, for one agent, one message and one text), the attached token (`AttachedToken`, `attached+jwt`, 5 minutes, for one session, bound to the key of the machine through `cnf.jkt`) and the revocation notice (`RevocationNotice`, `revocation+jwt`, 60 s). The claim names, the audiences (`agent_audience`, `session_audience`), the `typ` values and the lifetimes are said there once; the module imports the standard library only.

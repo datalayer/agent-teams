@@ -6,14 +6,14 @@
 
 Nothing here reaches Datalayer: the platform is a fake with the methods of
 `agent_teams.demo.Cloud`, answering with responses recorded from a runtime
-(`POST /api/v1/apps/configure` with `a2a: true`), and the team and its
-applications are agentspecs' as they are, or a copy of them when agentspecs is
+(`POST /api/v1/agents/configure` with `a2a: true`), and the team and its
+agents are agentspecs' as they are, or a copy of them when agentspecs is
 not installed. What is held: a deploy launches only the members that run on a
 runtime, names the runtime so the next deploy reuses it, configures it with
-the application over A2A and open to visitors, and prints the landing setting;
+the agent over A2A and open to visitors, and prints the landing setting;
 it refuses, before launching anything, when nobody is signed in or the
 credits cannot cover it; and a runtime it launched is given back when it does
-not come up or does not take the application.
+not come up or does not take the agent.
 """
 
 from __future__ import annotations
@@ -43,9 +43,9 @@ BASE = f"https://core1.datalayer.run/agent-runtimes/pool-ai-agents/{UID}"
 ADDRESS = f"{BASE}/api/v1/a2a/agents/accounting/"
 NAME = "agent-teams-demo-sales-and-accounting-accounting"
 
-#: The Appspec agentspecs holds for Accounting, in short.
+#: The agent spec agentspecs holds for Accounting, in short.
 ACCOUNTING = {
-    "schema": "agent.app/v1",
+    "schema": "agent.agent/v1",
     "id": "accounting",
     "version": "0.0.1",
     "name": "Accounting",
@@ -59,9 +59,9 @@ ACCOUNTING = {
     "emoji": "🧾",
 }
 
-#: What a runtime answered to `POST /api/v1/apps/configure` with `a2a: true`.
+#: What a runtime answered to `POST /api/v1/agents/configure` with `a2a: true`.
 CONFIGURED = {
-    "app": {"id": "accounting", "version": "0.0.1", "name": "Accounting", "emoji": "🧾"},
+    "agentspec": {"id": "accounting", "version": "0.0.1", "name": "Accounting", "emoji": "🧾"},
     "setup": [],
     "a2a": {
         "url": ADDRESS,
@@ -81,8 +81,8 @@ def a_team() -> Any:
         id="sales-and-accounting",
         name="Sales and Accounting",
         agents=[
-            SimpleNamespace(id="sales", app="sales:0.0.1", runs_in="browser", name=""),
-            SimpleNamespace(id="accounting", app="accounting:0.0.1", runs_in="runtime", name=""),
+            SimpleNamespace(id="sales", agent="sales:0.0.1", runs_in="browser", name=""),
+            SimpleNamespace(id="accounting", agent="accounting:0.0.1", runs_in="runtime", name=""),
         ],
     )
 
@@ -92,8 +92,8 @@ def the_specs(monkeypatch: pytest.MonkeyPatch) -> None:
     teams = SimpleNamespace(
         get_team=lambda team_id: a_team() if team_id == "sales-and-accounting" else None
     )
-    apps = SimpleNamespace(load_raw_apps=lambda: {"accounting": dict(ACCOUNTING)})
-    monkeypatch.setattr(demo, "_agentspecs", lambda: (teams, apps))
+    agents = SimpleNamespace(load_raw_agents=lambda: {"accounting": dict(ACCOUNTING)})
+    monkeypatch.setattr(demo, "_agentspecs", lambda: (teams, agents))
 
 
 @pytest.fixture(autouse=True)
@@ -180,7 +180,7 @@ class FakeCloud:
         if url.endswith("/api/v1/agents"):
             agents = [{"id": "default", "transport": "vercel-ai"}] if self.agent_up else []
             return httpx.Response(200, json={"agents": agents})
-        if url.endswith("/api/v1/apps/configure"):
+        if url.endswith("/api/v1/agents/configure"):
             return self.configure_response
         if url.endswith("/.well-known/agent-card.json"):
             if self.card is None:
@@ -189,7 +189,7 @@ class FakeCloud:
         return httpx.Response(404)
 
     def configured(self) -> list[Any]:
-        return [body for method, url, body in self.requests if url.endswith("/apps/configure")]
+        return [body for method, url, body in self.requests if url.endswith("/agents/configure")]
 
 
 @pytest.fixture
@@ -225,7 +225,7 @@ class TestTheGroup:
         member = demo.read_team(demo.DEMO_TEAM).member(None)
         body = demo.configure_body(member, BASE)
         assert demo.VISITORS_FIELD == "visitors"
-        assert body == {"app": ACCOUNTING, "a2a": True, "public_url": BASE, "visitors": True}
+        assert body == {"agentspec": ACCOUNTING, "a2a": True, "public_url": BASE, "visitors": True}
 
 
 class TestTheTeam:
@@ -234,7 +234,7 @@ class TestTheTeam:
         assert [m.id for m in team.members] == ["sales", "accounting"]
         assert [m.id for m in team.hosted] == ["accounting"]
         accounting = team.hosted[0]
-        assert accounting.app_id == "accounting"
+        assert accounting.agent_id == "accounting"
         assert accounting.document["agent"] == "accountant:0.0.1"
         assert accounting.label == "🧾 Accounting"
 
@@ -248,8 +248,8 @@ class TestTheTeam:
     ) -> None:
         teams = SimpleNamespace(get_team=lambda team_id: a_team())
         older = {**ACCOUNTING, "version": "0.0.2"}
-        apps = SimpleNamespace(load_raw_apps=lambda: {"accounting": older})
-        monkeypatch.setattr(demo, "_agentspecs", lambda: (teams, apps))
+        agents = SimpleNamespace(load_raw_agents=lambda: {"accounting": older})
+        monkeypatch.setattr(demo, "_agentspecs", lambda: (teams, agents))
         with pytest.raises(
             demo.OrchestrationCommandError, match=r"agentspecs has accounting:0\.0\.2"
         ):
@@ -267,7 +267,7 @@ class TestDeploy:
         text = plain(result.output)
         assert "deploying as eric (dry run)" in text
         assert f"launching {NAME} in ai-agents-env for 480 min (at most 288.00 credits)" in text
-        assert "/api/v1/apps/configure with accounting:0.0.1, a2a: true" in text
+        assert "/api/v1/agents/configure with accounting:0.0.1, a2a: true" in text
         assert "visitors: true" in text
         assert "Dry run: nothing was launched or configured." in text
         assert cloud.created == []
@@ -291,7 +291,7 @@ class TestDeploy:
         assert result.exit_code == 0, result.output
         assert cloud.created == [(NAME, "ai-agents-env", 480)]
         [body] = cloud.configured()
-        assert body["app"] == ACCOUNTING
+        assert body["agentspec"] == ACCOUNTING
         assert body["a2a"] is True
         assert body["public_url"] == BASE
         assert body[demo.VISITORS_FIELD] is True
@@ -616,7 +616,7 @@ class TestAnythingAfterTheLaunchGivesItBack:
         answer = fake.request
 
         def request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-            if url.endswith("/api/v1/apps/configure"):
+            if url.endswith("/api/v1/agents/configure"):
                 raise failure
             return answer(method, url, **kwargs)
 
@@ -739,13 +739,14 @@ def _has_agentspecs_team() -> bool:
 
 
 @pytest.mark.skipif(
-    not _has_agentspecs_team(), reason="needs agentspecs>=0.0.37 (agent-teams[demo])"
+    not _has_agentspecs_team(), reason="needs agentspecs>=0.5.49 (agent-teams[demo])"
 )
 def test_the_catalogued_team_hosts_accounting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.undo()
     team = demo.read_team(demo.DEMO_TEAM)
     [accounting] = team.hosted
     assert accounting.id == "accounting"
-    assert accounting.document["agent"].startswith("accountant")
-    assert accounting.document["connections"][0]["server"].startswith("odoo-accounting")
+    assert accounting.document["extends"].startswith("accountant")
+    [server] = [entry for entry in accounting.document["mcp_servers"] if isinstance(entry, dict)]
+    assert server["server"].startswith("odoo-accounting")
     assert [m.runs_in for m in team.members] == ["browser", "runtime"]

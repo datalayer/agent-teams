@@ -103,7 +103,7 @@ def deploy(
             return
         for row in rows:
             say(
-                f"  then POST {row['configure']} with {row['app']}, a2a: true, "
+                f"  then POST {row['configure']} with {row['agent']}, a2a: true, "
                 f"public_url: {row['publicUrl']}, {demo.VISITORS_FIELD}: true"
             )
             if row["reuse"] is None:
@@ -166,14 +166,14 @@ def _dry_row(cloud: Any, step: demo.Step) -> dict[str, Any]:
     base = cloud.base(step.runtime) if step.reuses else "<the new runtime>"
     return {
         "member": step.member.id,
-        "app": f"{step.member.app_id}:{step.member.document.get('version', '')}",
+        "agent": f"{step.member.agent_id}:{step.member.document.get('version', '')}",
         "runtimeName": step.name,
         "reuse": step.runtime.uid if step.reuses else None,
         "environment": None if step.reuses else step.environment.name,
         "minutes": None if step.reuses or step.unmetered else step.minutes,
         "maxCredits": None if step.reuses else round(step.cost, 2),
         "unmetered": _is_unmetered(step.runtime) if step.reuses else step.unmetered,
-        "configure": f"{base}/api/v1/apps/configure",
+        "configure": f"{base}/api/v1/agents/configure",
         "publicUrl": base,
         "setting": demo.landing_setting(step.member.id),
     }
@@ -249,7 +249,7 @@ def _state_rows(cloud: Any, team: demo.DemoTeam) -> list[dict[str, Any]]:
             if runtime is None:
                 row["state"] = "not deployed"
             else:
-                address = demo.a2a_address(cloud.base(runtime), member.app_id)
+                address = demo.a2a_address(cloud.base(runtime), member.agent_id)
                 answered = demo.serving(cloud, address)
                 row.update(
                     a2a=address,
@@ -312,7 +312,7 @@ def url(
         raise OrchestrationCommandError(
             f"{member.label} is not deployed: `datalayer agent-teams demo deploy`."
         )
-    address = demo.a2a_address(cloud.base(runtime), member.app_id)
+    address = demo.a2a_address(cloud.base(runtime), member.agent_id)
     answered = demo.serving(cloud, address)
     if answered != 200:
         raise OrchestrationCommandError(
@@ -349,7 +349,7 @@ def stop(team_id: str = team_option()) -> None:
 
 
 def register(app: typer.Typer) -> None:
-    """Add ``demo`` to the ``agent-teams`` application."""
+    """Add ``demo`` to the ``agent-teams`` agent."""
     app.add_typer(demo_app)
 
 
