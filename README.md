@@ -40,19 +40,50 @@ The library runs a team on its own: `TeamManager`, the local orchestrators
 and the file stores need no platform. Two extras turn the platform on:
 
 - `pip install "agent-teams[datalayer]"` — the `datalayer agent-teams …`
-  group of the Datalayer CLI (`list|start|runs|status|steer|sessions …`),
-  which talks to the control plane with your login (`datalayer login`, or
-  `DATALAYER_API_KEY`); `agent-teams sessions …` reads and writes the seats'
-  sessions in the platform's record when `DATALAYER_AI_AGENTS_URL` or
-  `DATALAYER_API_KEY` is set, and `--local` reads a self-hosted server's files
+  group of the Datalayer CLI (`ls|start|runs|status|steer|sessions …`),
+  which talks to the control plane as you sign in (`datalayer signin`, or
+  `DATALAYER_API_KEY`); `agent-teams sessions …` reads the seats' sessions
+  on Datalayer when `DATALAYER_AI_AGENTS_URL` or `DATALAYER_API_KEY` is set
+  (open and paused ones through Runtimes, ended ones' kept conversations
+  through ai-agents) and clones a seat by forking its session on the runtime
+  that holds it, and `--local` reads a self-hosted server's files
   (`AGENT_TEAMS_SESSIONS_PATH`, `AGENT_RUNTIMES_SESSIONS_PATH`) instead.
 - `pip install "agent-teams[shield]"` — a coding agent (Claude Code, Codex,
   …) as a team member, run behind the Shield.
 
 Nothing in this package is private to Datalayer: the control plane's routes
-it calls are the [orchestration API](https://datalayer.ai/extensions/orchestration/v1)
-and ai-agents' session routes, and a self-hosted agent-runtimes server
+it calls are the [orchestration API](https://datalayer.ai/extensions/orchestration/v1),
+Runtimes' and ai-agents' session routes and agent-runtimes' session routes
+on a runtime, and a self-hosted agent-runtimes server
 answers the same verbs on its own files.
+
+## A team in one session
+
+Several agents talk in one session by mention. A person's message that names
+`@researcher` runs a turn of that agent in a session of its own, opened for
+the person who posted it, under the rules and the bill of the account the
+agent runs as; its answer is posted back in the session it was named in,
+stamped as the agent's. A person's own coding agent (Claude Code, Codex)
+joins a session by invite and is mentioned the same way. `agent_teams.mentions`
+holds it:
+
+| Module | What it holds |
+| --- | --- |
+| `contract` | The kinds, limits and shapes every part shares, and the A2A extension's (`EXTENSION_URI`, `MentionMetadata`, `mention_extension`). |
+| `names` | The agents a text names: exact `@name`, at most three, never the session's own. |
+| `mentionable` | The agents a poster may name in a session: one bounded read of ai-agents, held 30 s, with the runtime's own agents and the attached coding agents. |
+| `envelope` | A mention quoted for the agent it names: provenance header, fenced, credentials withheld, capped. |
+| `relay` | A mention routed (handed to ai-agents in one call per message, run on the runtime, or told to an attached agent) and its answer posted back. |
+| `a2a` | A mention answered over A2A: `POST /api/v1/agents/{agent_uid}/a2a/` and the agent's card. |
+| `invites`, `attach`, `attach_tools`, `drive` | A coding agent invited into a session: the invite and its token, the bridge on its sponsor's machine, its MCP tools, and `--drive claude-code\|codex`. |
+| `host` | The runtime that holds the sessions. |
+
+This package holds no session. The runtime that does declares itself in the
+entry point group `agent_teams.mentions.host` (agent-runtimes does, and
+mounts the routes and the `agent sessions invite|attach|wait` and
+`agent attached` commands); it is found the first time a mention needs it,
+and a text that names nobody asks nothing of it. `import agent_teams.mentions`
+imports no part, and no part imports a runtime.
 
 ## The Datalayer orchestration extension
 

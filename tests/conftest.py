@@ -21,10 +21,8 @@ from agent_teams.types import (
     AgentMemberConfig,
     ExecutionMode,
     SupervisorConfig,
-    TaskDefinition,
     TeamConfig,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -159,3 +157,18 @@ def sessions_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def team_config() -> TeamConfig:
     return make_team_config()
+
+
+@pytest.fixture
+def mentions_host() -> Any:
+    """A stand-in runtime holding the sessions, served for one test."""
+    from agent_teams.mentions import host, mentionable, relay
+
+    from .mentions_host import StandInHost
+
+    stand_in = StandInHost()
+    host.serve(stand_in)
+    yield stand_in
+    host.forget()
+    relay.forget()
+    mentionable.use_lister(None)

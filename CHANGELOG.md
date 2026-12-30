@@ -6,6 +6,24 @@
 
 # Changelog
 
+## 1.1.10
+
+- **A team in one session (`agent_teams.mentions`):** who may be named in a session, a mention routed to the agent it names and quoted for it, its answer posted back, the A2A extension a mention is sent with, and a coding agent (Claude Code, Codex) invited into a session with its bridge, its MCP tools and `--drive`. Moved from agent-runtimes, which stays the host: it declares itself in the entry point group `agent_teams.mentions.host`, and this package imports no runtime. `ONLY_FOR`, `RELAYED`, `reader_key` and `only_for_of` are the contract's; The identifiers said on the wire are the contract's constants: the extension `https://datalayer.ai/extensions/agent-teams/v1`, the op `team_mention`, a turn's id `team:<session>:<message>:<agent>`.
+
+## 1.1.9
+
+- **`from agent_teams import *` on a core-only install:** `agent_teams.a2a` imports without fasta2a (it catches its own optional imports), so `__all__` listed names it did not have, such as `A2AChannel`, and the wildcard import raised AttributeError. An optional group is listed only when every one of its names is there. Needs `datalayer_reactor>=1.5.13`.
+
+## 1.1.8
+
+- **Faster `agent --help`:** the plugin lists `agent teams` (and `datalayer agent-teams`) by its name and line through the reactor's `add_lazy_typer`; `agent_teams.cli` is imported when one of its commands runs. `import agent_teams` imports each public name from its module when first used. Needs `datalayer_reactor>=1.5.12`.
+
+## 1.1.7
+
+- **`agent teams`:** the `agent` CLI of agent-runtimes gets this program as `agent teams …` through its `agent.cli` plugin group (`agent_plugin`), the same application as `agent-teams`.
+- **`agent-teams server`, not `serve`:** the API server's command; `serve` is no command and has no alias.
+- **Listing commands are `ls`**, the commands and options list alphabetically (reactor's Typer), the Accountant by its plain id (`accountant`), an AgentCore seat asked at the relay's `/agents` route on a ULID session, and a team's seats read as sessions of agents on runtimes.
+
 ## 1.1.6
 
 - **agent-runtimes 1.8.0's names**: the demo team launches through `agent_runtimes.agent` (was `agent_runtimes.loop`), and the docs, help and errors name the `agent` CLI (`agent apps run`, `agent sessions list|import`). The `demo` extra requires `agent-runtimes>=1.8.0`.

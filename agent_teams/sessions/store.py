@@ -8,7 +8,7 @@ A seat's session is kept as the record keeps any session — one folder per
 session, ``<root>/<uid>/entries.jsonl``, one entry a line in the record's
 line shape — under the same root agent-runtimes' file session store reads
 (``~/.datalayer/sessions``, or ``AGENT_RUNTIMES_SESSIONS_PATH``), so
-``agent sessions list`` lists a seat's session beside any other. A harness
+``agent sessions ls`` lists a seat's session beside any other. A harness
 seat's own session — the ACP session id and the workspace, what a
 ``session/load`` needs — sits beside the entries as ``harness_session.json``.
 
@@ -29,6 +29,7 @@ import builtins
 import hashlib
 import json
 import os
+import re
 import socket
 import time
 from collections.abc import Mapping, Sequence
@@ -77,6 +78,15 @@ def new_uid() -> str:
     """
     value = (int(time.time() * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
     return "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+
+
+#: What a ULID looks like: the only session uid AWS AgentCore's session id is made of.
+_ULID = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+
+
+def is_ulid(uid: str) -> bool:
+    """Whether ``uid`` is a ULID, as :func:`new_uid` mints."""
+    return bool(_ULID.fullmatch(uid or ""))
 
 
 def check_state(word: str) -> str:
@@ -375,6 +385,7 @@ __all__ = [
     "describe_session",
     "entries_up_to_turn",
     "holder",
+    "is_ulid",
     "new_uid",
     "now",
     "process_gone",

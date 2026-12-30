@@ -43,7 +43,7 @@ def _verbs() -> list[str]:
 
 def test_every_sessions_verb_has_a_page_section() -> None:
     verbs = _verbs()
-    assert verbs == ["clone", "end", "export", "import", "list", "resume", "show", "swap"], verbs
+    assert verbs == ["clone", "end", "export", "import", "ls", "resume", "show", "swap"], verbs
     pages = {page.name: page.read_text(encoding="utf-8") for page in DOCS.glob("*.mdx")}
     assert pages, "the Sessions section has pages"
     for verb in verbs:
@@ -55,7 +55,7 @@ def test_every_sessions_verb_has_a_page_section() -> None:
 
 def test_the_cli_reference_names_the_group_and_nothing_private_is_named() -> None:
     reference = (DOCS.parent / "cli" / "index.mdx").read_text(encoding="utf-8")
-    assert "`sessions list" in reference and "[Sessions](../sessions)" in reference
+    assert "`sessions ls" in reference and "[Sessions](../sessions)" in reference
     for page in [*DOCS.glob("*.mdx"), DOCS.parent / "cli" / "index.mdx"]:
         text = page.read_text(encoding="utf-8")
         assert "plans/" not in text and "datalayer/ui" not in text, page

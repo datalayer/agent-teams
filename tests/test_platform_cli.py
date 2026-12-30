@@ -144,8 +144,8 @@ class Client:
             acknowledgements=[],
         )
 
-    #: Where the record is (MH-22): no seat kept a session in these runs.
-    urls = SimpleNamespace(ai_agents_url="https://ai-agents.test")
+    #: Where the seats' sessions are read (MH-22): no seat kept a session in these runs.
+    urls = SimpleNamespace(ai_agents_url="https://ai-agents.test", runtimes_url="https://runtimes.test")
 
     def pause_execution(self, command: Any, *, account_uid: str | None = None) -> Any:
         RECORDED["paused"] = command
@@ -222,7 +222,7 @@ requires_catalogue = pytest.mark.skipif(
 @requires_catalogue
 class TestTheCatalogue:
     def test_lists_every_catalogued_team(self) -> None:
-        listed = json.loads(plain(invoke("list", "-o", "json").stdout))["teams"]
+        listed = json.loads(plain(invoke("ls", "-o", "json").stdout))["teams"]
         assert "notebook-benchmark" in {team["id"] for team in listed}
         benchmark = next(team for team in listed if team["id"] == "notebook-benchmark")
         assert (benchmark["mode"], benchmark["seats"]) == ("sequential", 3)
@@ -237,7 +237,7 @@ class TestTheCatalogue:
     def test_a_team_nobody_catalogued_is_refused_with_the_way_to_find_one(self) -> None:
         refused = invoke("show", "no-such-team")
         assert refused.exit_code != 0
-        assert "agent-teams list" in plain(refused.output)
+        assert "agent-teams ls" in plain(refused.output)
 
 
 class TestARun:
@@ -340,7 +340,7 @@ def test_it_is_a_reactor_extension_of_the_datalayer_cli() -> None:
 
     import typer
 
-    from agent_teams.reactor_extension import manifest, plugin
+    from agent_teams.reactor_extension import LINE, manifest, plugin
 
     for group in ("datalayer.cli", "datalayer.reactor.cli"):
         advertised = {entry.name: entry.value for entry in entry_points(group=group)}
@@ -349,8 +349,30 @@ def test_it_is_a_reactor_extension_of_the_datalayer_cli() -> None:
     assert announced is manifest and manifest.name == "agent-teams"
     host = typer.Typer()
     extension.provide_cli(host)
-    assert [group.typer_instance for group in host.registered_groups] == [app]
+    listed = runner.invoke(host, ["--help"])
+    assert listed.exit_code == 0
+    assert LINE == app.info.short_help and LINE in plain(listed.stdout)
     helped = runner.invoke(host, ["agent-teams", "--help"])
     assert helped.exit_code == 0
     for command in ("start", "runs", "status", "monitor", "terminate", "local"):
         assert command in plain(helped.stdout)
+
+
+def test_the_plugin_lists_its_group_without_importing_it() -> None:
+    """`agent --help` and `datalayer --help` list the group from its name and
+    line: neither `agent_teams.cli` nor the package's own modules are imported."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, typer\n"
+        "from typer.testing import CliRunner\n"
+        "from agent_teams.reactor_extension import agent_plugin\n"
+        "host = typer.Typer()\n"
+        "host.command('own')(lambda: None)\n"
+        "agent_plugin()[1].provide_cli(host)\n"
+        "assert CliRunner().invoke(host, ['--help']).exit_code == 0\n"
+        "print(sorted(name for name in ('agent_teams.cli', 'agent_teams.types', 'pydantic') if name in sys.modules))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]"

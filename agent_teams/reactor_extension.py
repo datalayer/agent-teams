@@ -46,21 +46,36 @@ manifest = PluginManifest(
         "follow, steer, pause, resume, cancel or terminate its run."
     ),
     author="Datalayer",
+    emoji="👥",
     tags=["cli", "agents", "teams", "orchestration"],
 )
 
 
+#: The line a host's listing shows beside the group: `app`'s `short_help`
+#: (`test_platform_cli` holds the two the same).
+LINE = "Run, follow and steer a team of agents."
+
+
 class AgentTeamsCliExtension:
-    """The plugin: registers the `agent-teams` group into the host CLI."""
+    """The plugin: registers the agent-teams group into the host CLI, under the name it is given."""
+
+    def __init__(self, name: str = "agent-teams") -> None:
+        self._name = name
 
     def provide_cli(self, cli: typer.Typer) -> None:
-        # Imported here, not at the top: the host loads every extension's
-        # manifest at start-up, and only the ones it keeps need their commands.
-        from agent_teams.cli import app
+        # Listed by its name and its line, imported when one of its commands
+        # runs: a host lists every plugin's group at each `--help`, and the
+        # commands import the platform's client.
+        from reactor.cli import add_lazy_typer
 
-        cli.add_typer(app)
+        add_lazy_typer(cli, "agent_teams.cli:app", name=self._name, help=LINE)
 
 
 def plugin() -> tuple[PluginManifest, AgentTeamsCliExtension]:
-    """What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to."""
+    """What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to: `datalayer agent-teams …`."""
     return manifest, AgentTeamsCliExtension()
+
+
+def agent_plugin() -> tuple[PluginManifest, AgentTeamsCliExtension]:
+    """What the `agent.cli` entry point resolves to: `agent teams …`, the same application as `agent-teams`."""
+    return manifest, AgentTeamsCliExtension("teams")

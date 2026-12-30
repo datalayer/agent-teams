@@ -14,12 +14,13 @@ not the run's).
 
 **An agent on AWS AgentCore** (``agentcore_deployment``) is such a worker,
 reached through Datalayer's relay: ``{DATALAYER_AI_AGENTS_URL}/api/ai-agents/v1/
-apps/deployments/<uid>/agentcore/a2a/sessions/<session>`` with
+agents/deployments/<uid>/agentcore/a2a/sessions/<session>`` with
 ``DATALAYER_API_KEY`` as the bearer. The relay exchanges it at Datalayer IAM
 for a token of the deployment's agent runtime and posts the JSON-RPC call to
 AgentCore on the session named in the path: the seat's session uid, so every
 task of the seat, and every ``tasks/get`` of it, reaches the same microVM.
-The message's A2A context is that session.
+The session is a ULID (the relay refuses any other uid: AgentCore's session
+id is made of one). The message's A2A context is that session.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import uuid
 from typing import Any
 from urllib.parse import quote
 
+from ..sessions.store import is_ulid
 from ..types import AgentMemberConfig
 from .points import MemberRunner, RunFn
 
@@ -51,7 +53,8 @@ FOLLOW_EVERY = 1.0
 def agentcore_seat_url(deployment_uid: str, session_uid: str, base_url: str) -> str:
     """The relay of an agent on AWS AgentCore, for one session of it."""
     return (
-        f"{base_url.rstrip('/')}/api/ai-agents/v1/apps/deployments/{quote(deployment_uid, safe='')}"
+        f"{base_url.rstrip('/')}/api/ai-agents/v1/agents/deployments/"
+        f"{quote(deployment_uid, safe='')}"
         f"/agentcore/a2a/sessions/{quote(session_uid, safe='')}"
     )
 
@@ -85,6 +88,11 @@ def _reached(member: AgentMemberConfig, context: dict[str, Any]) -> tuple[str, d
         raise RuntimeError(
             f"{member.name} runs on AWS AgentCore: its task is a turn of its seat's session, "
             "and the run gave it none."
+        )
+    if not is_ulid(session):
+        raise RuntimeError(
+            f"{member.name} runs on AWS AgentCore: its seat's session {session} is not a ULID, "
+            "and AgentCore's session id is made of one. Open the team session again."
         )
     return (
         agentcore_seat_url(member.agentcore_deployment, session, base),
