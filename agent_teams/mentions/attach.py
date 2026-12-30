@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""The bridge between a session and a coding agent on its sponsor's machine.
+"""The bridge between a session and a person's own agent on its sponsor's machine.
 
 ``agent sessions attach <code>`` runs it for Claude Code, Codex or VS Code
 (`mentions.attach_tools` speaks MCP to them over stdio). It holds the
@@ -11,7 +11,7 @@ session's ui socket with the attached token (the host's `listen`, what
 
 - keeps each mention handed to its agent (the ``team_mention`` op whose
   ``to`` is its uid), once, until it is answered or its deadline passes;
-- hands the next one to whoever waits (`next_mention`): the coding agent's
+- hands the next one to whoever waits (`next_mention`): the agent's
   ``session_wait`` tool, ``agent sessions wait`` (a hook) through a local
   socket (`serve_waits`), or the channel push of Claude Code;
 - reads the session from a cursor (`read`) and posts in it (`post`), the
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 #: How long before its end the attached token is renewed, in seconds.
 RENEW_EARLY_S = 60.0
 
-#: The longest one wait answers in (a coding agent's tool call times out at 60 s).
+#: The longest one wait answers in (an agent's tool call times out at 60 s).
 WAIT_MAX_S = 50.0
 
 #: How many times in a row a closed socket is connected again.
@@ -502,16 +502,16 @@ async def ask_waits(
         found = sorted(waits_dir().glob("*.sock")) if waits_dir().exists() else []
         if len(found) != 1:
             raise AttachRefused(
-                "No coding agent is attached on this machine: `agent sessions attach <code>`."
+                "No agent is attached on this machine: `agent sessions attach <code>`."
                 if not found
-                else "Several sessions have a coding agent attached here: name one with --session."
+                else "Several sessions have an agent attached here: name one with --session."
             )
         path = found[0]
     try:
         reader, writer = await asyncio.open_unix_connection(str(path))
     except (FileNotFoundError, ConnectionRefusedError):
         raise AttachRefused(
-            f"No coding agent is attached to session {path.stem} on this machine."
+            f"No agent is attached to session {path.stem} on this machine."
         ) from None
     asked: Dict[str, Any] = {"drain": True} if drain else {"wait": wait}
     writer.write((json.dumps(asked) + "\n").encode("utf-8"))

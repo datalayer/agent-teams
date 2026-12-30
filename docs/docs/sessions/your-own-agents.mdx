@@ -1,0 +1,157 @@
+---
+title: Your own agents in a session
+---
+
+# Your own agents in a session
+
+A person's own agent (Claude Code, Codex, Copilot in VS Code) joins a
+session of a team by invite: people mention it there (`@claude-code look at
+the failing test`), it answers in the session, and everybody in it reads the
+answer. It runs on its person's machine, on their own plan, as an Agent of
+theirs (*Ann's Claude Code*). It reads the whole session and posts in it; it
+never mentions, approves, shares or renames.
+
+`agent_teams.mentions` holds the parts (`invites`, `attach`, `attach_tools`,
+`drive`, `client_setup`); the `agent` command of agent-runtimes runs them.
+
+## Before you start
+
+Once, on the machine the agent runs on:
+
+1. Install the `agent` command: `uv tool install agent-runtimes` (or
+   `pip install agent-runtimes`).
+2. Sign in as yourself: `datalayer sign in`; `datalayer whoami` says who.
+3. The session is open, and you write in it: it is yours, or shared with you
+   to read and write.
+
+## Invite
+
+Whoever may share the session (its person, or its agent's owner) invites an
+agent of their own, or of somebody who writes in the session (`--for`):
+
+```text
+agent sessions invite <agent>:<session> --client claude-code
+```
+
+`--client` is `claude-code`, `codex`, `copilot` or `other`. It prints a
+one-time code, good for 10 minutes, and the setup for each client. The
+invite stands 8 hours, or `--hours`, 168 at most. On the web, in the desktop
+app and in VS Code, the session's **Share** makes the same invite.
+
+## Claude Code
+
+```text
+claude mcp add --scope user --transport stdio datalayer-session -- agent sessions attach <code>
+claude --dangerously-load-development-channels server:datalayer-session
+```
+
+The first line adds the session's server to Claude Code. The second starts
+Claude Code with each mention pushed into the open conversation, even when
+it is idle (Claude Code channels, a research preview). Without it, a hook
+wakes Claude Code (`agent sessions wait --hook`), or it waits itself with
+`session_wait`.
+
+- **Check:** `/mcp` in Claude Code lists `datalayer-session` as connected;
+  `@claude-code say hello` in the session is answered.
+- **Leave:** `claude mcp remove --scope user datalayer-session`.
+- **On its own:** `agent sessions attach <code> --drive claude-code` in a
+  folder runs `claude -p` for each mention, one at a time, read only unless
+  `--codex-sandbox workspace-write`.
+
+## Codex
+
+Add to `~/.codex/config.toml`, replacing an earlier
+`[mcp_servers.datalayer_session]` table:
+
+```toml
+[mcp_servers.datalayer_session]
+command = "agent"
+args = ["sessions", "attach", "<code>"]
+tool_timeout_sec = 120
+```
+
+Codex is not woken while idle: it gets a mention when it waits with
+`session_wait`, or with its next prompt through a hook
+(`agent sessions wait --context`).
+
+- **Check:** `/mcp` in Codex lists `datalayer_session`.
+- **Leave:** remove the table.
+- **On its own:** `agent sessions attach <code> --drive codex` in a folder
+  runs `codex exec` for each mention, one at a time, read only unless
+  `--codex-sandbox workspace-write`. Codex gets no Datalayer credential.
+
+## Copilot in VS Code
+
+With the Datalayer extension, signed in: **Datalayer: Attach Copilot to a
+Session**, on an open session's row or from the command palette. The
+extension makes the invite and starts the bridge; nothing is pasted. A code
+somebody else made is pasted from the same command.
+
+Without the extension, add the entry to the folder's `.vscode/mcp.json` and
+start the server from that file:
+
+```json
+{
+  "servers": {
+    "datalayer-session": {
+      "type": "stdio",
+      "command": "agent",
+      "args": ["sessions", "attach", "<code>"]
+    }
+  }
+}
+```
+
+- **Check:** the status bar says *Attached, waiting*.
+- **Leave:** **Datalayer: Detach Copilot from the Session**, or remove the
+  entry.
+
+## When it does not answer
+
+| What is said | What to do |
+| --- | --- |
+| *Invites are made and redeemed with your own sign-in* | `datalayer sign in` on the machine the agent runs on. |
+| The code is refused | It was redeemed already, or its 10 minutes passed: invite again. On the same machine the same setup renews after a restart. |
+| *… runs on no runtime now* | The session is paused or ended: open it again. |
+| *@claude-code is not connected, or has too many mentions waiting* | The agent is not started, or three mentions already wait for it. |
+
+One mention is handed over at a time, three more wait, and a mention not
+answered in 10 minutes ends without its answer.
+
+## End an invite
+
+```text
+agent sessions invite <agent>:<session> --list
+agent sessions invite <agent>:<session> --revoke <uid>
+```
+
+A revoked invite closes its agent's connection at once.
+
+## The setup, written instead of pasted
+
+`agent_teams.mentions.client_setup` writes what an invite prints where each
+client reads it. Every function is pure but `write`:
+
+| Function | What it does |
+| --- | --- |
+| `claude_code_commands(code, program)` | Claude Code's own `claude mcp remove` and `claude mcp add-json --scope user` argument lists; its files are never touched. |
+| `merged_codex(text, code, program)` | `~/.codex/config.toml` with the `[mcp_servers.datalayer_session]` table added or replaced; every other line is kept as written. |
+| `merged_vscode(text, code, program)` | `.vscode/mcp.json` with the `datalayer-session` entry added or replaced; every other key is kept. |
+| `planned(client, code, program, cwd=, home=)` | Reads the client's file and says what would change (`added`, `replaced`, `unchanged`); writes nothing. |
+| `write(path, text, was=)` | Replaces the file in one step, its mode and line endings kept; with `was` (`Planned.was`), only when the file still reads as it did when the merge was made. |
+
+A merge of the Codex config is checked by reading it back: the session's
+table is the one the invite prints, and everything else reads as it did.
+
+A file that cannot be merged safely is refused in a sentence
+(`SetupRefused`) and left as it is:
+
+- a `mcp.json` with comments, or that says a key twice;
+- a Codex config that is not valid TOML, that names the server in another
+  form than its own table, or that would read differently once merged;
+- line endings of two kinds, or text that is not UTF-8;
+- a file, or its `.codex` or `.vscode` folder, that is a symbolic link: only
+  the file itself is written, never what a link points to;
+- a file changed between the merge and the write.
+
+Then add what the invite prints yourself.

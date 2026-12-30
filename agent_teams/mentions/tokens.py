@@ -13,7 +13,7 @@ presented, with the public halves ai-agents publishes
   a mention carries to the runtime of the agent it names. One agent, one
   message, one text. Never the poster's own sign-in;
 - **the attached token** (`AttachedToken`, ``typ`` ``attached+jwt``, 5
-  minutes): what a coding agent attached to a session presents to the runtime
+  minutes): what a person's own agent attached to a session presents to the runtime
   holding it. One session, read and post, bound to the key of the machine it
   runs on (``cnf.jkt``): useless without a proof by that key
   (:mod:`agent_teams.mentions.proofs`);
@@ -126,7 +126,7 @@ SESSION_AUDIENCE = "urn:datalayer:session:"
 SCOPE_READ = "session:read"
 SCOPE_POST = "session:post"
 
-#: The coding agent an attached agent is, and the kind of account an agent is run as.
+#: The native agent an attached agent is, and the kind of account an agent is run as.
 CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
 RUNS_AS_KINDS: tuple[str, ...] = ("user", "team", "organization")
 

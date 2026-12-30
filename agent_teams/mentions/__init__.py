@@ -9,7 +9,7 @@ that agent in a session of its own, opened for the poster, under the rules
 and the bill of the account the agent runs as; its answer is posted back
 into the session it was named in, stamped as the agent's, and read there by
 everybody the session is shared with, on every channel. A person's own
-coding agent (Claude Code, Codex) joins a session by invite and is mentioned
+agent (Claude Code, Codex) joins a session by invite and is mentioned
 the same way.
 
 - :mod:`agent_teams.mentions.contract` — the kinds, limits, shapes and
@@ -21,7 +21,7 @@ the same way.
 - :mod:`agent_teams.mentions.a2a` — a mention answered over A2A;
 - :mod:`agent_teams.mentions.invites`, :mod:`~agent_teams.mentions.attach`,
   :mod:`~agent_teams.mentions.attach_tools`, :mod:`~agent_teams.mentions.drive`
-  — a coding agent invited into a session, on its sponsor's machine;
+  — a person's own agent invited into a session, on its sponsor's machine;
 - :mod:`agent_teams.mentions.tokens`, :mod:`~agent_teams.mentions.verifier`,
   :mod:`~agent_teams.mentions.proofs` — what ai-agents signs for a session
   (the mention token, the attached token, the revocation notice), verified

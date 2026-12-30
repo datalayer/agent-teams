@@ -9,7 +9,7 @@ is accepted, `relay_mentions` schedules one task beside it — never holding up
 the poster's stream, and costing nothing when the text names nobody:
 
 - the agents the poster may mention are read once (`MentionableFor`: ai-agents'
-  list, and the coding agents attached to S), and the names matched against
+  list, and the agents attached to S), and the names matched against
   them (`names.mentions_of`);
 - every agent of a runtime named is handed to ai-agents in **one** call for the
   message, as the poster (``POST /api/ai-agents/v1/agents/sessions/{address}/mentions``):

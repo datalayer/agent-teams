@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""``agent sessions attach <code> --drive codex|claude-code``: the coding agent answers the mentions itself.
+"""``agent sessions attach <code> --drive codex|claude-code``: the agent answers the mentions itself.
 
 ``--drive claude-code`` runs Claude Code the same way: ``claude -p`` per
 mention, ``--output-format json`` saying its ``session_id`` and answer, the
@@ -13,7 +13,7 @@ refused: it reads only) unless ``workspace-write`` says ``acceptEdits``, and
 the same environment without Datalayer variables. Below, what is said of
 Codex holds for it.
 
-Without a coding agent open, the bridge (`mentions.attach.Bridge`) runs Codex
+Without an agent open, the bridge (`mentions.attach.Bridge`) runs Codex
 non-interactively for each mention of its attached agent, in the sponsor's
 working directory, and posts Codex's last message in the session as the
 answer to that mention (``reply_to`` its uid):
@@ -100,10 +100,10 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: The coding agents the bridge can drive.
+#: The agents the bridge can drive.
 DRIVERS = ("codex", "claude-code")
 
-#: Each driven coding agent's executable and name, as the sponsor's terminal says it.
+#: Each driven agent's executable and name, as the sponsor's terminal says it.
 PROGRAMS = {"codex": "codex", "claude-code": "claude"}
 NAMES = {"codex": "Codex", "claude-code": "Claude Code"}
 
@@ -208,7 +208,7 @@ def codex_state_path(
     if not _THREAD.match(session):
         raise ValueError(f"{address!r} is no session address.")
     if driver not in DRIVERS:
-        raise ValueError(f"No coding agent {driver!r} is driven.")
+        raise ValueError(f"No agent {driver!r} is driven.")
     return (where or waits_dir()) / f"{session}.{driver}.json"
 
 
@@ -310,7 +310,7 @@ def drive_prompt(
         (
             "Someone in the Datalayer session mentioned you again. " + trust
             if resumed
-            else "You are attached to a Datalayer session as the coding agent of your "
+            else "You are attached to a Datalayer session as the agent of your "
             "user, in their working directory. Someone in the session mentioned you. "
             + trust
         )
@@ -511,7 +511,7 @@ async def run_codex(
 
 
 def not_installed(driver: str) -> str:
-    """Why a coding agent is not driven here, in a sentence."""
+    """Why an agent is not driven here, in a sentence."""
     if driver == "claude-code":
         return "Claude Code is not installed here: install it, sign it in, then attach again."
     return "Codex is not installed here: install it, `codex login`, then attach again."
@@ -639,7 +639,7 @@ async def _answer(
     driver: str = "codex",
 ) -> None:
     """
-    One mention: what the coding agent has not seen read, it run in the
+    One mention: what the agent has not seen read, it run in the
     session's conversation (a new one when it cannot be resumed), the
     conversation kept, its answer (or why none) posted.
     """
@@ -738,7 +738,7 @@ async def drive(
     Raises
     ------
     AttachRefused
-        The coding agent is not installed, or the bridge stopped.
+        The agent is not installed, or the bridge stopped.
     """
     if driver not in DRIVERS:
         raise AttachRefused(f"--drive runs {', '.join(DRIVERS)}, not {driver}.")

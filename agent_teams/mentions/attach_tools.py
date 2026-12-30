@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""The session's tools, served to a coding agent over stdio MCP.
+"""The session's tools, served to a person's own agent over stdio MCP.
 
 ``agent sessions attach <code>`` is the MCP server Claude Code, Codex or
 VS Code starts (`mentions.invites.client_configs`). It speaks MCP's stdio
@@ -20,7 +20,7 @@ and pushes each mention as ``notifications/claude/channel``: a Claude Code
 started with the channel loaded gets it in the open session; any other
 client ignores it, and waits with ``session_wait`` (or a hook,
 ``agent sessions wait``). Which one listens is not said by the client: the
-instructions tell the coding agent both.
+instructions tell the agent both.
 
 Written on the protocol rather than an SDK server: the channel's
 notification is no type of the SDK, and the bridge starts in a coding
@@ -54,9 +54,9 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 CHANNEL = "claude/channel"
 CHANNEL_NOTIFICATION = "notifications/claude/channel"
 
-#: What the coding agent is told when it connects.
+#: What the agent is told when it connects.
 INSTRUCTIONS = (
-    "You are attached to a Datalayer session as {name}, the coding agent of "
+    "You are attached to a Datalayer session as {name}, the agent of "
     "{sponsor}: you read the whole session and post in it. People mention you "
     "there (@{mention}). A mention arrives as a <channel> event when Claude Code "
     "loaded this server as a channel; otherwise call session_wait, which returns "
@@ -203,7 +203,7 @@ class AttachServer:
         asked = str(params.get("protocolVersion") or "")
         agent = self.bridge.grant.agent
         sponsor = self.bridge.grant.invite.get("sponsor") or {}
-        name = str(agent.get("name") or "the coding agent")
+        name = str(agent.get("name") or "the agent")
         return {
             "protocolVersion": asked
             if asked in PROTOCOL_VERSIONS

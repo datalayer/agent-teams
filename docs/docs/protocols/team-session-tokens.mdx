@@ -14,7 +14,7 @@ to anybody per message, per post or per socket.
 | Token | `typ` | Audience (`aud`) | Life | Presented to |
 | --- | --- | --- | --- | --- |
 | Mention token | `mention+jwt` | `urn:datalayer:agent:<agent uid>` | 60 s | The runtime of the agent a mention names |
-| Attached token | `attached+jwt` | `urn:datalayer:session:<AGENT_ULID>:<SESSION_ULID>` | 5 min | The runtime holding the session a coding agent is attached to |
+| Attached token | `attached+jwt` | `urn:datalayer:session:<AGENT_ULID>:<SESSION_ULID>` | 5 min | The runtime holding the session a person's own agent is attached to |
 | Revocation notice | `revocation+jwt` | `urn:datalayer:session:<AGENT_ULID>:<SESSION_ULID>` | 60 s | The runtime holding the session |
 
 Every one has the header `{"alg": "EdDSA", "kid": "ai-agents-session-v<N>", "typ": …}`
@@ -45,7 +45,7 @@ It is never the poster's own sign-in.
 | `verified` | Whether ai-agents checked that the poster writes in the session |
 | `jti` | The id of the mention's turn, `team:<session>:<message_id>:<agent_uid>`: presented twice, it is a replay |
 
-**`AttachedToken`** — what a coding agent (Claude Code, Codex, Copilot)
+**`AttachedToken`** — what a person's own agent (Claude Code, Codex, Copilot)
 attached to a session presents. It is bound to a key made on its sponsor's
 machine.
 
@@ -62,7 +62,7 @@ machine.
 | Claim | Says |
 | --- | --- |
 | `reason` | `invite_revoked`, `agent_removed`, `key_removed`, `sponsor_left`, `account_suspended`, `session_ended` or `policy_off` |
-| `invite`, `agent`, `jkt` | What is cut, when named. A notice that names none cuts every attached agent of the session (`session_ended` and `policy_off` only) |
+| `invite`, `agent`, `jkt` | What is cut, when named: an invite, an attached agent's ULID, a key thumbprint. A notice that names none (the claims left out, or the empty string) cuts every attached agent of the session (`session_ended` and `policy_off` only). Any other value (`null`, `false`, `0`, a list) is refused: it is never read as naming none |
 | `jti` | The notice's own id |
 
 ## Verifying
@@ -83,16 +83,31 @@ if not mention.says(text):
 `verify` and `verify_async` answer the shape or raise `TokenRefused`, whose
 `reason` is one word (`signature`, `algorithm`, `type`, `audience`, `issuer`,
 `expired`, `not_yet`, `life`, `claims`, `key`, `header`, `malformed`) and whose
-message is a sentence that never holds a token or a key.
+message is a sentence that never holds a token or a key, and repeats nothing
+of the header but a `kid` of the ring: it is safe to log and to answer with.
+
+Whatever is presented, nothing else is raised for it: `ValueError` is for
+your own arguments (the audience, the leeway), and `ImportError` says to
+install the `mentions` extra.
 
 What is refused:
 
 - any algorithm but EdDSA: `none`, HS256, RS256 and the others, before a key is looked up;
-- a header naming a key of its own (`jwk`, `jku`, `x5u`, `x5c`…);
+- a header naming a key of its own (`jwk`, `jku`, `x5u`, `x5c`…), listing
+  critical extensions (`crit`) or saying how the payload is encoded (`b64`):
+  `header`;
 - another `typ`: a token of one kind is never read as another;
 - another issuer; an audience that is not exactly the one given (a list is refused);
 - a token that expired or says it was signed in the future, beyond a clock skew of 30 s (60 s at most);
-- a life longer than the kind's; a missing `jti`.
+- a life longer than the kind's; a missing `jti`;
+- a time that is not a number a clock can say (NaN, an infinity, an integer
+  too long for a float): `claims`; two times an infinity apart: `life`;
+- a claim of another type than its own, a name or an id holding a control
+  character, a line break or half a character (a lone surrogate): `claims`;
+- JSON nested deeper than the parser reads: `malformed`.
+
+`mention.says(text)` answers `False` for anything that is not the text the
+token was signed for, a text that cannot be hashed included.
 
 Whether a `jti` was seen before is yours to say.
 
@@ -100,6 +115,12 @@ Whether a `jti` was seen before is yours to say.
 read again for a `kid` it does not hold, and at most once every 30 seconds
 whatever the reason. A read that fails keeps the keys held. A `kid` that is
 not the ring's costs no read. With no key at all, every token is refused.
+
+The read is bounded: the document is streamed and left as soon as it passes
+64 KiB, asked unpacked (`Accept-Encoding: identity`; a packed answer is
+refused), given 5 s from its first byte to its last, and read from the URL
+given only: a redirect is not followed, to another host or to the same.
+Publish the keys at the URL itself, unpacked, under 64 KiB.
 
 **Speed.** A verification is one Ed25519 check, about a tenth of a
 millisecond, and a thousand of them make one key read. `verify_async` runs the
@@ -178,7 +199,9 @@ proof = hello_proof(key, nonce=nonce, token=token)
 ```
 
 `MachineKey.generate()` makes a key in memory and writes nothing:
-`key.seed()` is the 32 bytes to store where you choose.
+`key.seed()` is the 32 bytes to store where you choose. `MachineKey.read`
+opens the file once and checks what it opened: a file others can read, a
+symbolic link, and what is not a file are refused (`PermissionError`).
 
 The HTTP proof is a DPoP proof (RFC 9449) with EdDSA: `typ` `dpop+jwt`, the
 public key in the header, and the claims `htm`, `htu` (the URL without query
@@ -201,5 +224,9 @@ if seen.seen(proof.replay_key):
 A proof is refused (`TokenRefused`) when it is by another key than the
 token's `cnf.jkt` (`binding`), for another method or URL (`method`, `url`),
 over another nonce (`nonce`), for another token (`token_hash`), or older than
-60 seconds (`stale`). `ReplaySet` remembers ids for two minutes and at most
+60 seconds (`stale`). Its header is checked as a token's: `crit`, `b64` and
+a key named beside its own `jwk` are refused (`header`). A `nonce` or an
+`ath` that is not ASCII text is refused like a wrong one, an `iat` no clock
+can say and a `jti` that is not one line of text as `claims`. The nonce you
+send is ASCII (`new_nonce()`). `ReplaySet` remembers ids for two minutes and at most
 20 000 of them; full, it refuses the next proof rather than forget one early.
