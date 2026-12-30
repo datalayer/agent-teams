@@ -127,7 +127,14 @@ SCOPE_READ = "session:read"
 SCOPE_POST = "session:post"
 
 #: The native agent an attached agent is, and the kind of account an agent is run as.
-CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
+CLIENTS: tuple[str, ...] = (
+    "claude-code",
+    "codex",
+    "copilot",
+    "datalayer",
+    "agentcore",
+    "other",
+)
 RUNS_AS_KINDS: tuple[str, ...] = ("user", "team", "organization")
 
 #: Why an attached agent is cut: the notice's ``reason``.

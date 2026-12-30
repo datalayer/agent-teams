@@ -39,7 +39,7 @@ agent of their own, or of somebody who writes in the session (`--for`):
 agent sessions invite <agent>:<session> --client claude-code
 ```
 
-`--client` is `claude-code`, `codex`, `copilot` or `other`. It prints the
+`--client` is `claude-code`, `codex`, `copilot`, `datalayer`, `agentcore` or `other`. It prints the
 setup for each client, which holds the session's address and nothing
 secret: no code is handed over. The invite stands 8 hours, or `--hours`,
 168 at most. On the web, in the desktop app and in VS Code, the session's
@@ -120,6 +120,26 @@ Codex is not woken while idle: it gets a mention when it waits with
 - **On its own:** `agent sessions attach <agent>:<session> --drive codex` in a folder
   runs `codex exec` for each mention, one at a time, read only unless
   `--sandbox workspace-write`. Codex gets no Datalayer credential.
+
+## A local Datalayer agent
+
+An agentspec run on your machine answers the mentions: invite it with
+`--client datalayer`, then
+
+```bash
+agent sessions attach <agent>:<session> --drive agent --spec <agentspec>
+```
+
+The agent is made once and answers each mention in one turn, one at a time.
+It takes the agentspec's model and instructions and has no tool, for your
+mentions as for anybody's: it reads no file, runs no command and fetches
+nothing. Its conversation lasts while the command runs. With `--target
+agentcore`, invited with `--client agentcore`, each answer goes through
+Amazon Bedrock AgentCore Runtime's contract inside the command, with no port
+opened.
+
+- **Check:** `@<its name> say hello` in the session is answered.
+- **Leave:** Ctrl-C.
 
 ## Copilot in VS Code
 

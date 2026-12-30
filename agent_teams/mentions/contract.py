@@ -213,9 +213,18 @@ ATTACHED = "attached"
 Reach = Literal["runtime", "a2a", "attached"]
 REACHES: tuple[str, ...] = ("runtime", "a2a", "attached")
 
-#: The native agent an attached agent is.
-Client = Literal["claude-code", "codex", "copilot", "other"]
-CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
+#: The agent an attached agent is: a native agent (Claude Code, Codex,
+#: Copilot), a local Datalayer agent its sponsor's machine runs (``datalayer``,
+#: or ``agentcore`` when it is run behind AgentCore's contract), or another.
+Client = Literal["claude-code", "codex", "copilot", "datalayer", "agentcore", "other"]
+CLIENTS: tuple[str, ...] = (
+    "claude-code",
+    "codex",
+    "copilot",
+    "datalayer",
+    "agentcore",
+    "other",
+)
 
 #: The ui socket's ``meta`` op that hands a mention to an attached agent, as
 #: every bridge reads it.
@@ -715,9 +724,7 @@ class RelayMentions(Protocol):
 class TellWorking(Protocol):
     """Tell the session an agent is at work on a mention, or done (stream 2)."""
 
-    def __call__(
-        self, live: Any, working: Optional[AgentWorking], *, uid: str = ""
-    ) -> None:
+    def __call__(self, live: Any, working: Optional[AgentWorking], *, uid: str = "") -> None:
         """Send the ``agent_working`` op; ``None`` with the agent's ``uid`` ends it."""
         ...
 

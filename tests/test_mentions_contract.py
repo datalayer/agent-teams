@@ -116,6 +116,8 @@ def test_the_attached_kinds_and_deadlines_hold_together() -> None:
     assert ATTACHED == "attached" and MENTION_OP == "team_mention"
     assert REACHES == ("runtime", "a2a", "attached")
     assert "claude-code" in CLIENTS and "a2a" not in CLIENTS
+    # A local Datalayer agent its sponsor's machine runs, as itself or behind AgentCore's contract.
+    assert CLIENTS == ("claude-code", "codex", "copilot", "datalayer", "agentcore", "other")
     assert ATTACHED_TOKEN_S == ATTACHED_LIFE_S < ATTACH_REQUEST_S
     assert ATTACHED_TOKEN_S < MENTION_DEADLINE_S * 2
     assert INVITE_HOURS < INVITE_MAX_HOURS

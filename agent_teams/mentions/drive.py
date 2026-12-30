@@ -2,7 +2,14 @@
 #
 # BSD 3-Clause License
 
-"""``agent sessions attach <address> --drive codex|claude-code``: the agent answers the mentions itself.
+"""``agent sessions attach <address> --drive codex|claude-code|agent``: the agent answers itself.
+
+``--drive agent`` runs no program: the bridge is given a local agent its
+host built once (`Local`), and each mention is one turn of it, awaited in
+the bridge's own loop until the mention's deadline. The agent holds its
+conversation itself, for the bridge's life: nothing of it is kept on disk,
+and a bridge started again starts a new one. What the agent may do is its
+host's to say; the bridge gives it the prompt and takes its text.
 
 ``--drive claude-code`` runs Claude Code the same way: ``claude -p`` per
 mention, ``--output-format json`` saying its ``session_id`` and answer, the
@@ -76,16 +83,20 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Protocol,
     Sequence,
 )
 
 from .attach import AttachRefused, Bridge, waits_dir
 from .contract import MAX_POST_CHARS, AttachedMention
 from .envelope import context_lines
+from .host import host
 
 __all__ = [
     "DEADLINE_MARGIN_S",
     "DRIVERS",
+    "LOCAL",
+    "Local",
     "Run",
     "SANDBOXES",
     "claude_command",
@@ -96,16 +107,21 @@ __all__ = [
     "drive_prompt",
     "run_claude",
     "run_codex",
+    "run_local",
 ]
 
 logger = logging.getLogger(__name__)
 
-#: The agents the bridge can drive.
-DRIVERS = ("codex", "claude-code")
+#: The driver that runs no program: a local agent its host built (`Local`).
+LOCAL = "agent"
 
-#: Each driven agent's executable and name, as the sponsor's terminal says it.
+#: The agents the bridge can drive.
+DRIVERS = ("codex", "claude-code", LOCAL)
+
+#: Each driven agent's executable (a local agent has none) and name, as the
+#: sponsor's terminal says it.
 PROGRAMS = {"codex": "codex", "claude-code": "claude"}
-NAMES = {"codex": "Codex", "claude-code": "Claude Code"}
+NAMES = {"codex": "Codex", "claude-code": "Claude Code", LOCAL: "The local agent"}
 
 #: Claude Code's permission mode for each sandbox: nothing is asked under ``-p``.
 CLAUDE_MODES = {"read-only": "default", "workspace-write": "acceptEdits"}
@@ -162,9 +178,7 @@ def codex_command(
         The arguments.
     """
     if sandbox not in SANDBOXES:
-        raise ValueError(
-            f"A driven Codex runs {' or '.join(SANDBOXES)}, not {sandbox}."
-        )
+        raise ValueError(f"A driven Codex runs {' or '.join(SANDBOXES)}, not {sandbox}.")
     if thread and not _THREAD.match(thread):
         raise ValueError(f"{thread!r} is no Codex thread id.")
     return [
@@ -184,9 +198,7 @@ def codex_command(
     ]
 
 
-def codex_state_path(
-    address: str, where: Optional[Path] = None, driver: str = "codex"
-) -> Path:
+def codex_state_path(address: str, where: Optional[Path] = None, driver: str = "codex") -> Path:
     """
     Where the Codex conversation of a session is remembered.
 
@@ -235,9 +247,7 @@ def _keep(path: Path, address: str, cwd: Path, thread: str, seen: str) -> None:
     fresh = path.with_name(path.name + ".tmp")
     fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
-        json.dump(
-            {"address": address, "cwd": str(cwd), "thread": thread, "seen": seen}, out
-        )
+        json.dump({"address": address, "cwd": str(cwd), "thread": thread, "seen": seen}, out)
     os.chmod(fresh, 0o600)
     os.replace(fresh, path)
 
@@ -263,12 +273,7 @@ def _who(message: Mapping[str, Any]) -> str:
     """Who said a message, as the session shows them."""
     author = message.get("author")
     if isinstance(author, Mapping):
-        return str(
-            author.get("name")
-            or author.get("handle")
-            or author.get("kind")
-            or "someone"
-        )
+        return str(author.get("name") or author.get("handle") or author.get("kind") or "someone")
     return str(author or message.get("role") or "someone")
 
 
@@ -276,6 +281,7 @@ def drive_prompt(
     mention: AttachedMention,
     said: Sequence[Mapping[str, Any]],
     resumed: bool = False,
+    in_folder: bool = True,
 ) -> str:
     """
     What Codex is asked for one mention.
@@ -288,6 +294,9 @@ def drive_prompt(
         The session's messages Codex has not seen (``session_read``), oldest first.
     resumed : bool
         Whether Codex resumes the session's conversation: only what is new is said.
+    in_folder : bool
+        Whether the agent runs in its user's working directory: a local
+        agent (`Local`) is given no folder, and is not told of one.
 
     Returns
     -------
@@ -311,8 +320,8 @@ def drive_prompt(
             "Someone in the Datalayer session mentioned you again. " + trust
             if resumed
             else "You are attached to a Datalayer session as the agent of your "
-            "user, in their working directory. Someone in the session mentioned you. "
-            + trust
+            f"user{', in their working directory' if in_folder else ''}. "
+            "Someone in the session mentioned you. " + trust
         )
     ]
     if lines:
@@ -488,9 +497,7 @@ async def run_codex(
                 tail.append(line)
 
     try:
-        await asyncio.wait_for(
-            asyncio.gather(feed(), events(), errors(), process.wait()), left
-        )
+        await asyncio.wait_for(asyncio.gather(feed(), events(), errors(), process.wait()), left)
     except asyncio.TimeoutError:
         run.answer = None
         return run
@@ -508,6 +515,73 @@ async def run_codex(
     except FileNotFoundError:
         run.answer = ""
     return run
+
+
+class Local(Protocol):
+    """
+    A local agent the bridge drives without a program: built once by its
+    host, one turn of it per mention.
+
+    Attributes
+    ----------
+    thread : str
+        The conversation it holds, named once it answered a turn; ``""``
+        before. It lives with the object: a new one holds none.
+    """
+
+    thread: str
+
+    async def turn(self, prompt: str) -> str:
+        """
+        One turn: the prompt of a mention in, the agent's text out.
+
+        Parameters
+        ----------
+        prompt : str
+            `drive_prompt`.
+
+        Returns
+        -------
+        str
+            What it answers, ``""`` for nothing.
+        """
+        ...
+
+
+async def run_local(local: Local, prompt: str, left: float) -> Run:
+    """
+    Run a local agent's turn: its answer, within the time the mention has left.
+
+    Parameters
+    ----------
+    local : Local
+        The agent.
+    prompt : str
+        `drive_prompt`.
+    left : float
+        Seconds it may run.
+
+    Returns
+    -------
+    Run
+        Its answer (``None`` when it ran out of time: the turn is
+        cancelled), the conversation it holds as the thread, and whether the
+        turn ended. A turn that fails says no answer; why is logged, redacted.
+    """
+    if left <= 0:
+        return Run(None)
+    try:
+        answer = await asyncio.wait_for(local.turn(prompt), left)
+    except asyncio.TimeoutError:
+        return Run(None)
+    except Exception as error:  # said as no answer: the bridge goes on
+        logger.warning(
+            "The local agent's turn failed (%s): %s",
+            type(error).__name__,
+            host().redact(str(error))[:300],
+        )
+        return Run("", code=1)
+    return Run(str(answer or "").strip(), thread=local.thread, began=True)
 
 
 def not_installed(driver: str) -> str:
@@ -538,9 +612,7 @@ def claude_command(program: str, sandbox: str, session: str = "") -> List[str]:
         The arguments.
     """
     if sandbox not in SANDBOXES:
-        raise ValueError(
-            f"A driven Claude Code runs {' or '.join(SANDBOXES)}, not {sandbox}."
-        )
+        raise ValueError(f"A driven Claude Code runs {' or '.join(SANDBOXES)}, not {sandbox}.")
     if session and not _THREAD.match(session):
         raise ValueError(f"{session!r} is no Claude Code session id.")
     return [
@@ -597,9 +669,7 @@ async def run_claude(
         start_new_session=True,
     )
     try:
-        out, err = await asyncio.wait_for(
-            process.communicate(prompt.encode("utf-8")), left
-        )
+        out, err = await asyncio.wait_for(process.communicate(prompt.encode("utf-8")), left)
     except asyncio.TimeoutError:
         await _stop(process)
         return Run(None)
@@ -637,23 +707,39 @@ async def _answer(
     state: Path,
     tell: Callable[[str], None],
     driver: str = "codex",
+    local: Optional[Local] = None,
+    held: Optional[Dict[str, str]] = None,
 ) -> None:
     """
     One mention: what the agent has not seen read, it run in the
     session's conversation (a new one when it cannot be resumed), the
     conversation kept, its answer (or why none) posted.
+
+    A local agent's conversation is its own (``local.thread``), and what it
+    saw last is ``held`` in memory: nothing of it is read or kept on disk.
     """
     uid = mention["uid"]
     address = bridge.address
     name = NAMES[driver]
-    kept = _recalled(state, address, cwd)
+    memory = held if held is not None else {}
+    if local is not None:
+        kept = dict(memory) if local.thread and memory.get("thread") == local.thread else {}
+    else:
+        kept = _recalled(state, address, cwd)
     thread = kept.get("thread", "")
     said = await bridge.read(kept.get("seen", "") if thread else "")
     last = scratch / f"{uid}.txt"
 
     async def once(thread: str, said: Mapping[str, Any]) -> Run:
-        prompt = drive_prompt(mention, said.get("messages") or [], resumed=bool(thread))
+        prompt = drive_prompt(
+            mention,
+            said.get("messages") or [],
+            resumed=bool(thread),
+            in_folder=local is None,
+        )
         left = _seconds_left(mention, now())
+        if local is not None:
+            return await run_local(local, prompt, left)
         if driver == "claude-code":
             return await run_claude(
                 claude_command(program, sandbox, thread), prompt, env, left, cwd
@@ -669,7 +755,7 @@ async def _answer(
 
     try:
         run = await once(thread, said)
-        if thread and run.answer is not None and run.code != 0 and not run.began:
+        if local is None and thread and run.answer is not None and run.code != 0 and not run.began:
             # It refused the resume before any turn: its conversation is gone.
             tell(
                 f"{name} could not resume its conversation {thread} of session "
@@ -685,7 +771,10 @@ async def _answer(
         with contextlib.suppress(FileNotFoundError):
             last.unlink()
     now_thread = run.thread if _THREAD.match(run.thread) else thread
-    if now_thread:
+    if local is not None:
+        if run.began:
+            memory.update(thread=now_thread, seen=str(said.get("last") or kept.get("seen") or ""))
+    elif now_thread:
         _keep(
             state,
             address,
@@ -712,9 +801,11 @@ async def drive(
     clock: Optional[Callable[[], float]] = None,
     state: Optional[Path] = None,
     driver: str = "codex",
+    local: Optional[Local] = None,
 ) -> None:
     """
-    Answer the bridge's mentions with Codex (or Claude Code), one at a time, until it stops.
+    Answer the bridge's mentions with Codex (or Claude Code, or a local
+    agent), one at a time, until it stops.
 
     Parameters
     ----------
@@ -734,23 +825,32 @@ async def drive(
         The folder the session's Codex conversation is kept in; `attach.waits_dir` unsaid.
     driver : str
         One of `DRIVERS`.
+    local : Local, optional
+        The agent ``--drive agent`` runs, built once by the host; with it
+        and with no other driver.
 
     Raises
     ------
     AttachRefused
-        The agent is not installed, or the bridge stopped.
+        The agent is not installed (or, a local one, not given), or the
+        bridge stopped.
     """
     if driver not in DRIVERS:
         raise AttachRefused(f"--drive runs {', '.join(DRIVERS)}, not {driver}.")
     name = NAMES[driver]
-    found = program or shutil.which(PROGRAMS[driver]) or ""
-    if not found:
+    if (driver == LOCAL) != (local is not None):
+        raise AttachRefused(
+            f"--drive {LOCAL} runs a local agent its host built, and no other driver does."
+        )
+    found = "" if local is not None else program or shutil.which(PROGRAMS[driver]) or ""
+    if local is None and not found:
         raise AttachRefused(not_installed(driver))
     if not cwd.is_dir():
         raise AttachRefused(f"{cwd} is no directory.")
     now = clock or bridge._clock
     env = codex_env(os.environ)
     kept = codex_state_path(bridge.address, state, driver)
+    held: Dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="datalayer-codex-") as scratch:
         os.chmod(scratch, 0o700)
         while True:
@@ -771,6 +871,8 @@ async def drive(
                     kept,
                     tell,
                     driver,
+                    local,
+                    held,
                 )
             except AttachRefused as refused:
                 if bridge.stopped:
