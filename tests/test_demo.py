@@ -119,6 +119,27 @@ def a_runtime(name: str = NAME, uid: str = UID) -> Runtime:
 ENVIRONMENT = SimpleNamespace(name="ai-agents-env", burning_rate=0.01)
 
 
+#: What agent-runtimes 1.14.24 answers, as its routes build it:
+#: `GET /api/v1/runtime-agents` (the agents a runtime runs: a new one's is
+#: `default`, made from the agentspec it was launched with) and
+#: `GET /api/v1/agents` (the agentspecs it knows, running or not).
+RUNNING = [
+    {
+        "id": "default",
+        "agent_uid": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+        "agent_spec_id": "assistant",
+        "name": "Assistant",
+        "description": "",
+        "status": "running",
+        "transport": "vercel-ai",
+    }
+]
+KNOWN = [
+    {"id": "assistant", "version": "0.0.1", "name": "Assistant", "emoji": "🤖", "kind": "agent"},
+    {"id": "default", "version": "0.0.1", "name": "Default", "emoji": "", "kind": "agent"},
+]
+
+
 class FakeCloud:
     """Datalayer as `agent_teams.demo.Cloud` reaches it, with recorded answers."""
 
@@ -177,9 +198,12 @@ class FakeCloud:
 
     def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         self.requests.append((method, url, kwargs.get("json")))
+        if url.endswith("/api/v1/runtime-agents"):
+            # agent-runtimes' `list_agents`: the agents the runtime runs.
+            return httpx.Response(200, json={"agents": RUNNING if self.agent_up else []})
         if url.endswith("/api/v1/agents"):
-            agents = [{"id": "default", "transport": "vercel-ai"}] if self.agent_up else []
-            return httpx.Response(200, json={"agents": agents})
+            # agent-runtimes' `agentspecs`: the catalogue it knows, whatever runs.
+            return httpx.Response(200, json={"agentspecs": KNOWN})
         if url.endswith("/api/v1/agents/configure"):
             return self.configure_response
         if url.endswith("/.well-known/agent-card.json"):
@@ -391,6 +415,18 @@ class TestDeploy:
         assert demo.wait_until_ready(fake, BASE, sleep=sleep, clock=lambda: now[0])
         assert now[0] == 9.0
 
+    def test_it_asks_the_agents_that_run_not_the_catalogue(self) -> None:
+        # The catalogue route answers 200 before any agent runs, and may know
+        # an agentspec named like the runtime's agent: it is never what is read.
+        fake = FakeCloud(agent_up=False)
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        assert not demo.wait_until_ready(fake, BASE, timeout=9.0, sleep=sleep, clock=lambda: now[0])
+        assert {url for _, url, _ in fake.requests} == {f"{BASE}/api/v1/runtime-agents"}
+
     def test_it_gives_up_at_the_deadline(self) -> None:
         now = [0.0]
 
@@ -536,7 +572,7 @@ class TestTheCloud:
             "time_reservation": 60,
             "agent_spec_id": demo.BOOTSTRAP_AGENT_SPEC_ID,
         }
-        the_cloud.request("GET", f"{BASE}/api/v1/agents")
+        the_cloud.request("GET", f"{BASE}{demo.RUNTIME_AGENTS_ROUTE}")
         assert sent["headers"] == {"Authorization": "Bearer tok"}
 
     def test_a_refused_launch_is_said(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -750,3 +786,66 @@ def test_the_catalogued_team_hosts_accounting(monkeypatch: pytest.MonkeyPatch) -
     [server] = [entry for entry in accounting.document["mcp_servers"] if isinstance(entry, dict)]
     assert server["server"].startswith("odoo-accounting")
     assert [m.runs_in for m in team.members] == ["browser", "runtime"]
+
+
+PUBLISHED = """
+import json
+from agent_runtimes.agent import launch
+from agent_runtimes.routes import agents, agentspecs
+from agent_runtimes.client.agent_client import build_agent_runtimes_base_url
+listed = [route.path for route in agents.router.routes if "GET" in getattr(route, "methods", ())]
+configure = [route.path for route in agentspecs.router.routes
+             if "POST" in getattr(route, "methods", ())]
+print(json.dumps({
+    "launch_is_a_module": type(launch).__name__ == "module",
+    "launch": sorted(name for name in ("make_client", "NotSignedIn", "CloudRefused",
+        "read_offer", "choose_environment", "credits_for", "minutes_left") if hasattr(launch, name)),
+    "runtime_agent": launch.CLOUD_AGENT_NAME,
+    "bootstrap": launch.SHIPPED_AGENTSPEC,
+    "max_minutes": launch.MAX_MINUTES,
+    "lists_running": agents.router.prefix in listed,
+    "running_route": agents.router.prefix,
+    "running_answer": sorted(agents.AgentListResponse.model_fields),
+    "configures": agentspecs.router.prefix + "/configure" in configure,
+    "configure_route": agentspecs.router.prefix + "/configure",
+    "configure_fields": sorted(agentspecs.ConfigureAppRequest.model_fields),
+    "configure_required": sorted(name for name, field in
+        agentspecs.ConfigureAppRequest.model_fields.items() if field.is_required()),
+    "base": build_agent_runtimes_base_url("https://r.test/jupyter/server/pool/x"),
+}))
+"""
+
+
+def _has_agent_runtimes() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("agent_runtimes") is not None
+
+
+@pytest.mark.skipif(not _has_agent_runtimes(), reason="needs agent-runtimes (agent-teams[demo])")
+def test_the_handshake_is_the_one_agent_runtimes_publishes() -> None:
+    """The routes, ids and fields the demo says, read from agent-runtimes as it is installed."""
+    import json
+    import subprocess
+    import sys
+
+    result = subprocess.run(  # noqa: S603 - our own interpreter and probe
+        [sys.executable, "-c", PUBLISHED], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    said = json.loads(result.stdout.strip().splitlines()[-1])
+    # `agent_runtimes.agent.launch` is a module of helpers, not a call: what `Cloud` uses of it.
+    assert said["launch_is_a_module"] and len(said["launch"]) == 7
+    # A new runtime's agent, and the agentspec it starts with.
+    assert said["runtime_agent"] == demo.RUNTIME_AGENT
+    assert said["bootstrap"] == demo.BOOTSTRAP_AGENT_SPEC_ID
+    assert said["max_minutes"] == demo.MAX_MINUTES
+    # The agents that run are listed at /runtime-agents, as {"agents": [...]}.
+    assert said["lists_running"] and said["running_answer"] == ["agents"]
+    assert "/api/v1" + said["running_route"] == demo.RUNTIME_AGENTS_ROUTE
+    # /agents/configure takes what `configure_body` sends, and needs the agentspec alone.
+    assert said["configures"] and said["configure_route"] == "/agents/configure"
+    member = demo.Member(id="accounting", runs_in="runtime", document={"id": "accounting"})
+    assert set(demo.configure_body(member, BASE)) <= set(said["configure_fields"])
+    assert said["configure_required"] == ["agentspec"]
+    assert said["base"] == "https://r.test/agent-runtimes/pool/x"
