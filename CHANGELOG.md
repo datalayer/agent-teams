@@ -6,7 +6,7 @@
 
 # Changelog
 
-## Unreleased
+## 1.1.11
 
 - **A team session's tokens (`agent_teams.mentions.tokens`):** the shapes of what ai-agents signs for a session, each a frozen dataclass: the mention token (`MentionToken`, `mention+jwt`, 60 s, for one agent, one message and one text), the attached token (`AttachedToken`, `attached+jwt`, 5 minutes, for one session, bound to the key of the machine through `cnf.jkt`) and the revocation notice (`RevocationNotice`, `revocation+jwt`, 60 s). The claim names, the audiences (`agent_audience`, `session_audience`), the `typ` values and the lifetimes are said there once; the module imports the standard library only.
 - **Verified where they are presented (`agent_teams.mentions.verifier`):** `verify` and `verify_async` read a token with ai-agents' published keys (`PublishedKeys`: held by `kid`, one read at most every 30 seconds, a failed read keeps the keys held) and refuse, in a sentence (`TokenRefused`), any algorithm but EdDSA, a header naming its own key, another kind, issuer or audience, an expired token, one from the future, a life too long, a missing `jti`. No call per token: a verification is one signature check, about a tenth of a millisecond.
