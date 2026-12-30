@@ -5,7 +5,7 @@
 """A mention routed to the agent it names, on a stand-in runtime.
 
 Who may be named (ai-agents' list, the runtime's own agents, the attached
-coding agents) is read once per message; each agent named goes one way:
+agents) is read once per message; each agent named goes one way:
 handed to ai-agents in one call, run on the runtime, or told on the session's
 socket. What the runtime does with a held session is its own suite's.
 """

@@ -116,6 +116,60 @@ def test_a_key_file_is_0600_in_a_0700_folder(tmp_path: Path) -> None:
         MachineKey.read(other)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_a_key_file_is_checked_on_the_descriptor_that_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "attached" / "claude-code.key"
+    key = MachineKey.create(path)
+    # One lookup of the path: the file checked is the file read, so one put
+    # there between a check and a read is never loaded.
+    opens: list[Any] = []
+    checked: list[int] = []
+    real_open, real_fstat = os.open, os.fstat
+
+    def counted_open(target: Any, flags: int, *more: Any, **options: Any) -> int:
+        descriptor = real_open(target, flags, *more, **options)
+        opens.append((os.fspath(target), flags, descriptor))
+        return descriptor
+
+    def counted_fstat(descriptor: int) -> os.stat_result:
+        checked.append(descriptor)
+        return real_fstat(descriptor)
+
+    def no_lookup(*_: Any, **__: Any) -> None:
+        raise AssertionError("the path is looked up a second time")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", counted_open)
+        patched.setattr(os, "fstat", counted_fstat)
+        patched.setattr(os, "stat", no_lookup)
+        patched.setattr(os, "lstat", no_lookup)
+        patched.setattr("builtins.open", no_lookup)
+        assert MachineKey.read(path).jkt == key.jkt
+    assert len(opens) == 1 and opens[0][0] == str(path)
+    assert opens[0][1] & os.O_NOFOLLOW and opens[0][2] in checked
+    # A link is not followed, even to a file of one's own that is 0600.
+    link = tmp_path / "attached" / "link.key"
+    link.symlink_to(path)
+    with pytest.raises(PermissionError, match="symbolic link"):
+        MachineKey.read(link)
+    # What is not a file is not read: a folder, a pipe (which is not waited on).
+    with pytest.raises(OSError):
+        MachineKey.read(tmp_path / "attached")
+    pipe = tmp_path / "attached" / "pipe.key"
+    os.mkfifo(pipe, 0o600)
+    with pytest.raises(PermissionError, match="not a file"):
+        MachineKey.read(pipe)
+    # No descriptor is left open by a refusal.
+    os.chmod(path, 0o644)
+    before = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+    with pytest.raises(PermissionError, match="chmod 600"):
+        MachineKey.read(path)
+    if before is not None:
+        assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_the_thumbprint_is_rfc_7638s() -> None:
     # RFC 8037, appendix A.3: the thumbprint of its Ed25519 key.
     jwk = {
@@ -145,7 +199,7 @@ def test_an_http_proof_is_bound_to_the_token_the_method_and_the_url(
     key: MachineKey, token: str
 ) -> None:
     proof = http_proof(key, method="post", url=URL + "?since=4#top", token=token)
-    header, _, _, payload = opened(proof, "dpop+jwt", "proof")
+    header, _, _, payload = opened(proof, "dpop+jwt", "proof", own_key=True)
     assert header == {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": key.jwk}
     claims = json.loads(unb64url(payload))
     assert set(claims) == {"htm", "htu", "iat", "jti", "ath"}
@@ -264,6 +318,84 @@ def test_a_proof_without_an_id_or_of_another_kind_is_refused(key: MachineKey, to
     for jwk in (None, {**key.jwk, "d": "c2VjcmV0"}, {**key.jwk, "x": "AA"}):
         head = {"typ": "dpop+jwt", "alg": "EdDSA", **({} if jwk is None else {"jwk": jwk})}
         assert http_refused(f"{part(head)}.{part(good)}.{b64(b'0' * 64)}", key, token) == "proof"
+
+
+def raw_proof(key: MachineKey, header: dict[str, Any], claims: Any) -> str:
+    """A proof of any header and claims, signed by `key`: what a holder of a
+    machine key can send."""
+    signed = f"{part(header)}.{part(claims)}"
+    return f"{signed}.{b64(key._key.sign(signed.encode()))}"
+
+
+def test_a_proof_with_a_critical_header_or_an_unencoded_payload_is_refused(
+    key: MachineKey, token: str
+) -> None:
+    claims = {
+        "htm": "POST",
+        "htu": URL,
+        "iat": int(time.time()),
+        "jti": "j",
+        "ath": token_hash(token),
+    }
+    head = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": key.jwk}
+    verify_http_proof(
+        raw_proof(key, head, claims), method="POST", url=URL, token=token, jkt=key.jkt
+    )
+    for more in (
+        {"crit": ["b64"], "b64": False},
+        {"crit": ["exp"]},
+        {"crit": []},
+        {"crit": None},
+        {"b64": False},
+        {"b64": True},
+        {"jku": "https://elsewhere.test/keys"},
+        {"x5c": ["MIIB"]},
+        {"x5u": "https://elsewhere.test/cert"},
+        {"x5t": "abc"},
+        {"x5t#S256": "abc"},
+    ):
+        assert http_refused(raw_proof(key, {**head, **more}, claims), key, token) == "header", more
+    hello = {"nonce": "n", "iat": int(time.time()), "jti": "j", "ath": token_hash(token)}
+    head = {"typ": "hello-proof+jwt", "alg": "EdDSA", "jwk": key.jwk}
+    verify_hello_proof(raw_proof(key, head, hello), nonce="n", token=token, jkt=key.jkt)
+    critical = raw_proof(key, {**head, "crit": ["b64"], "b64": False}, hello)
+    assert hello_refused(critical, key, token, "n") == "header"
+
+
+def test_a_token_hash_or_a_nonce_that_is_no_text_is_refused(key: MachineKey, token: str) -> None:
+    # JSON reads an escaped lone surrogate as a string; no encoder writes it.
+    base = {"htm": "POST", "htu": URL, "iat": int(time.time()), "jti": "j"}
+    for ath in ("\ud800", token_hash(token) + "\udfff", "é" * 43, "", None, 5, [token_hash(token)]):
+        proof = key.sign({**base, "ath": ath}, typ="dpop+jwt")
+        assert http_refused(proof, key, token) == "token_hash", repr(ath)
+    hello = {"iat": int(time.time()), "jti": "j", "ath": token_hash(token)}
+    for nonce in ("\ud800", "n\udfff", "é", "", None, 5, ["n"]):
+        proof = key.sign({**hello, "nonce": nonce}, typ="hello-proof+jwt")
+        assert hello_refused(proof, key, token, "n") == "nonce", repr(nonce)
+    # The id of a proof is remembered and may be logged: text, too.
+    for jti in ("\ud800", "j\nk", "j\x00"):
+        proof = key.sign({**base, "jti": jti, "ath": token_hash(token)}, typ="dpop+jwt")
+        assert http_refused(proof, key, token) == "claims", repr(jti)
+    # The runtime's own nonce, token and thumbprint are its arguments.
+    good = key.sign({**hello, "nonce": "n"}, typ="hello-proof+jwt")
+    for call in (
+        lambda: verify_hello_proof(good, nonce="\ud800", token=token, jkt=key.jkt),
+        lambda: verify_hello_proof(good, nonce="é", token=token, jkt=key.jkt),
+        lambda: verify_hello_proof(good, nonce="n", token=token + "\ud800", jkt=key.jkt),
+        lambda: verify_hello_proof(good, nonce="n", token=token, jkt="\ud800"),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_a_proof_time_no_clock_can_say_is_refused(key: MachineKey, token: str) -> None:
+    base = {"htm": "POST", "htu": URL, "jti": "j", "ath": token_hash(token)}
+    for iat in (10**400, -(10**400), float("nan"), float("-inf"), [], {}, "1"):
+        proof = key.sign({**base, "iat": iat}, typ="dpop+jwt")
+        assert http_refused(proof, key, token) == "claims", repr(iat)
+    for iat in (1e308, -1e308, 10**300):
+        proof = key.sign({**base, "iat": iat}, typ="dpop+jwt")
+        assert http_refused(proof, key, token) == "stale", repr(iat)
 
 
 def test_the_callers_own_arguments_are_said(key: MachineKey, token: str) -> None:

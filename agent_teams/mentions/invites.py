@@ -4,7 +4,7 @@
 
 """Invites into a session and attached agents, as ai-agents keeps them.
 
-A person's own coding agent (Claude Code, Codex, Copilot) joins a session
+A person's own agent (Claude Code, Codex, Copilot) joins a session
 by invite: whoever may share the session invites a sponsor (themselves, or
 a collaborator who writes in it), ai-agents answers a one-time code, and the
 sponsor redeems it with their own credential for a short-lived attached
@@ -17,7 +17,7 @@ token (`mentions.attach`). Every call here is one request to ai-agents
   attached agents.
 
 A code redeemed is remembered on this machine by its hash, with the invite
-it opened (`remember`, `remembered`): a coding agent that starts the bridge
+it opened (`remember`, `remembered`): an agent that starts the bridge
 again with the same code renews its token instead of redeeming a spent code.
 No token is kept.
 """
@@ -55,7 +55,7 @@ __all__ = [
 #: A transport standing in for ai-agents in a test; ``None`` for the network.
 _TRANSPORT: Optional[Any] = None
 
-#: The name a coding agent's config gives the session's MCP server.
+#: The name a person's own agent's config gives the session's MCP server.
 SERVER_NAME = "datalayer-session"
 
 
@@ -147,9 +147,9 @@ async def invite(
     address : str
         The session, ``<AGENT_ULID>:<SESSION_ULID>``.
     client : str
-        The coding agent, one of `mentions.contract.CLIENTS`.
+        The agent, one of `mentions.contract.CLIENTS`.
     sponsor_uid : str
-        Whose coding agent: ``""`` for the caller.
+        Whose agent: ``""`` for the caller.
     hours : float or None
         How long the invite stands (`INVITE_HOURS` unsaid, `INVITE_MAX_HOURS` at most).
 
@@ -207,9 +207,7 @@ async def revoke(token: str, address: str, uid: str) -> Dict[str, Any]:
     dict
         The invite, revoked.
     """
-    answered = await _call(
-        token, "DELETE", f"/sessions/{address.upper()}/invites/{uid.upper()}"
-    )
+    answered = await _call(token, "DELETE", f"/sessions/{address.upper()}/invites/{uid.upper()}")
     return dict(answered.get("invite") or {})
 
 
@@ -265,9 +263,7 @@ class Grant:
         )
         said = answered.get("runtime_url")
         runtime_url = None if said is None else str(said).rstrip("/")
-        return cls(
-            token=token, exp=exp, invite=invite, agent=agent, runtime_url=runtime_url
-        )
+        return cls(token=token, exp=exp, invite=invite, agent=agent, runtime_url=runtime_url)
 
     @property
     def address(self) -> str:
@@ -315,7 +311,7 @@ async def renew(token: str, invite_uid: str) -> Grant:
 
 async def attached_agents(token: str) -> List[Dict[str, Any]]:
     """
-    The person's attached agents: their own coding agents.
+    The person's attached agents: their own agents.
 
     Parameters
     ----------
@@ -355,9 +351,7 @@ async def set_attached(
     """
     if client not in CLIENTS:
         raise InvitesRefused(f"The client is one of {', '.join(CLIENTS)}.", 422)
-    answered = await _call(
-        token, "PUT", f"/attached/{client}", {"name": name, "emoji": emoji}
-    )
+    answered = await _call(token, "PUT", f"/attached/{client}", {"name": name, "emoji": emoji})
     return dict(answered.get("agent") or {})
 
 
@@ -438,19 +432,19 @@ def remember(code: str, grant: Grant) -> None:
     os.chmod(path, 0o600)
 
 
-# --- what is pasted into a coding agent ----------------------------------------------------
+# --- what is pasted into a person's own agent -------------------------------------------
 
 
 def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, str]:
     """
-    The paste-ready configs that start the bridge in a coding agent.
+    The paste-ready configs that start the bridge in a person's own agent.
 
     Parameters
     ----------
     code : str
         The invite's code.
     client : str
-        The coding agent invited.
+        The agent invited.
     program : str
         The ``agent`` program, as it is run on the sponsor's machine.
 
@@ -470,7 +464,7 @@ def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, 
     )
     codex = (
         f"# ~/.codex/config.toml\n[mcp_servers.{SERVER_NAME.replace('-', '_')}]\n"
-        f'command = "{program}"\nargs = {json.dumps(args)}\ntool_timeout_sec = 120'
+        f"command = {json.dumps(program)}\nargs = {json.dumps(args)}\ntool_timeout_sec = 120"
     )
     vscode = json.dumps(
         {"servers": {SERVER_NAME: {"type": "stdio", "command": program, "args": args}}},

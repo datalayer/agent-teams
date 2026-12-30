@@ -13,7 +13,7 @@ presented, with the public halves ai-agents publishes
   a mention carries to the runtime of the agent it names. One agent, one
   message, one text. Never the poster's own sign-in;
 - **the attached token** (`AttachedToken`, ``typ`` ``attached+jwt``, 5
-  minutes): what a coding agent attached to a session presents to the runtime
+  minutes): what a person's own agent attached to a session presents to the runtime
   holding it. One session, read and post, bound to the key of the machine it
   runs on (``cnf.jkt``): useless without a proof by that key
   (:mod:`agent_teams.mentions.proofs`);
@@ -36,6 +36,7 @@ not agree with each other.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -125,7 +126,7 @@ SESSION_AUDIENCE = "urn:datalayer:session:"
 SCOPE_READ = "session:read"
 SCOPE_POST = "session:post"
 
-#: The coding agent an attached agent is, and the kind of account an agent is run as.
+#: The native agent an attached agent is, and the kind of account an agent is run as.
 CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
 RUNS_AS_KINDS: tuple[str, ...] = ("user", "team", "organization")
 
@@ -146,7 +147,9 @@ _ADDRESS = re.compile(f"{_ULID}:{_ULID}")
 _MESSAGE_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _JKT = re.compile(r"[A-Za-z0-9_-]{43}")
-_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
+#: What no one-line string holds: control characters, line breaks, and the
+#: lone surrogates JSON reads as a string and no encoder writes.
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029\ud800-\udfff]")
 _MAX_NAME_CHARS = 200
 
 
@@ -172,7 +175,7 @@ def _text(value: Any, name: str, *, empty: bool = False, limit: int = _MAX_NAME_
     if not isinstance(value, str) or (not value and not empty) or len(value) > limit:
         raise _refuse(f"`{name}` is not a string of 1 to {limit} characters.")
     if _UNPRINTABLE.search(value):
-        raise _refuse(f"`{name}` holds a control character or a line break.")
+        raise _refuse(f"`{name}` holds a control character, a line break or half a character.")
     return value
 
 
@@ -180,6 +183,15 @@ def _matching(value: Any, pattern: re.Pattern[str], name: str, what: str) -> str
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise _refuse(f"`{name}` is not {what}.")
     return value
+
+
+def _named(value: Any, pattern: re.Pattern[str], name: str, what: str) -> str:
+    """`value`, when it names one thing (`pattern`) or, as the empty string
+    and nothing else, names none: ``None``, ``False``, ``0`` and an empty
+    list are not ways to say nothing."""
+    if isinstance(value, str) and not value:
+        return value
+    return _matching(value, pattern, name, what)
 
 
 def _flag(value: Any, name: str) -> bool:
@@ -195,8 +207,26 @@ def _member(claims: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return value
 
 
+def number(claims: Mapping[str, Any], name: str) -> float:
+    """The claim `name`, when it is a number a clock can say: not a boolean,
+    not NaN or an infinity, not an integer too long for a float.
+
+    :raises TokenRefused: With reason ``claims``.
+    """
+    value = claims.get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _refuse(f"`{name}` is missing or not a number.")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise _refuse(f"`{name}` is missing or not a number.")
+    return value
+
+
 def _times(claims: Mapping[str, Any]) -> tuple[int, int]:
-    return int(claims["iat"]), int(claims["exp"])
+    return int(number(claims, "iat")), int(number(claims, "exp"))
 
 
 def agent_audience(agent_uid: str) -> str:
@@ -333,8 +363,15 @@ class MentionToken:
         return mention_key(self.session, self.message_id, self.agent_uid)
 
     def says(self, text: str) -> bool:
-        """Whether `text` is the text this token was signed for."""
-        return text_sha256(text) == self.text_sha256
+        """Whether `text` is the text this token was signed for. What is
+        not a text, or holds half a character and so has no bytes to hash,
+        is not: nothing is raised."""
+        if not isinstance(text, str):
+            return False
+        try:
+            return text_sha256(text) == self.text_sha256
+        except UnicodeEncodeError:
+            return False
 
     def claims(self) -> dict[str, Any]:
         """What the signer adds to ``iss``, ``aud``, ``iat``, ``exp`` and ``jti``."""
@@ -518,7 +555,7 @@ class AttachedToken:
             own_account=attached.get("own_account"),  # type: ignore[arg-type]
             invite_expires=attached.get("invite_expires"),  # type: ignore[arg-type]
             scope=tuple(scope.split(" ")),
-            jti=claims["jti"],
+            jti=claims.get("jti"),  # type: ignore[arg-type]
             issued_at=issued_at,
             expires_at=expires_at,
         )
@@ -568,10 +605,8 @@ class RevocationNotice:
         if self.reason not in REASONS:
             raise _refuse(f"`reason` is one of {', '.join(REASONS)}.")
         _text(self.invite, "invite", empty=True, limit=128)
-        if self.agent_uid:
-            _matching(self.agent_uid, _AGENT_UID, "agent", "an attached agent's ULID")
-        if self.jkt:
-            _matching(self.jkt, _JKT, "jkt", "a key thumbprint")
+        _named(self.agent_uid, _AGENT_UID, "agent", "an attached agent's ULID")
+        _named(self.jkt, _JKT, "jkt", "a key thumbprint")
         _text(self.jti, "jti", empty=True, limit=MAX_JTI_CHARS)
         if (
             not (self.invite or self.agent_uid or self.jkt)
@@ -616,7 +651,7 @@ class RevocationNotice:
             invite=claims.get("invite", ""),
             agent_uid=claims.get("agent", ""),
             jkt=claims.get("jkt", ""),
-            jti=claims["jti"],
+            jti=claims.get("jti"),  # type: ignore[arg-type]
             issued_at=issued_at,
             expires_at=expires_at,
         )

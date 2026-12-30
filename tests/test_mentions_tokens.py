@@ -239,6 +239,59 @@ def test_a_notice_that_names_nothing_needs_a_reason_for_the_whole_session() -> N
         )
 
 
+@pytest.mark.parametrize("name", ["agent", "jkt", "invite"])
+@pytest.mark.parametrize("value", [None, False, 0, 0.0, [], {}])
+def test_a_notice_names_what_it_cuts_or_does_not_say_the_claim(name: str, value: object) -> None:
+    # A claim that is there and falsy is no way to name nothing: read as one,
+    # a `session_ended` notice would cut every attached agent of the session.
+    ended = RevocationNotice(session=SESSION, reason="session_ended")
+    with pytest.raises(TokenRefused) as error:
+        RevocationNotice.from_claims(registered(ended, **{name: value}))
+    assert error.value.reason == "claims" and f"`{name}`" in str(error.value)
+    field = "agent_uid" if name == "agent" else name
+    with pytest.raises(TokenRefused):
+        RevocationNotice(session=SESSION, reason="session_ended", **{field: value})  # type: ignore[arg-type]
+
+
+def test_a_notice_reads_the_empty_default_and_a_valid_name_only() -> None:
+    ended = RevocationNotice(session=SESSION, reason="session_ended")
+    said = registered(ended, invite="", agent="", jkt="")
+    assert RevocationNotice.from_claims(said).whole_session
+    for name, value in (("agent", "researcher"), ("agent", ATTACHED.lower()), ("jkt", "A" * 42)):
+        with pytest.raises(TokenRefused):
+            RevocationNotice.from_claims(registered(ended, **{name: value}))
+    named = RevocationNotice.from_claims(registered(ended, agent=ATTACHED, jkt=JKT))
+    assert not named.whole_session and named.cuts(attached())
+
+
+def test_a_mention_never_says_a_text_that_is_no_text() -> None:
+    # The text is the caller's, from the message: one that cannot be hashed
+    # is not the text the token was signed for, and nothing is raised.
+    token = mention()
+    assert token.says(TEXT) and not token.says(TEXT + " ")
+    for text in ("\ud800", TEXT + "\udfff", None, 5, b"x", [TEXT]):
+        assert token.says(text) is False  # type: ignore[arg-type]
+
+
+def test_a_name_that_cannot_be_written_is_refused() -> None:
+    # A lone surrogate is a string to JSON and to Python, and to no encoder.
+    for build in (
+        lambda: Poster(uid="user-1", name="A\ud800", handle="ada"),
+        lambda: Poster(uid="user-1", name="Ada", handle="\udfff"),
+        lambda: Sponsor(uid="\ud800", name="Ada"),
+        lambda: RunsAs(kind="user", handle="a\udc00"),
+        lambda: mention(runs_as="\ud800"),
+        lambda: attached(name="\ud800"),
+        lambda: attached(invite="\ud800"),
+        lambda: attached(emoji="\ud83d"),
+        lambda: attached(invite_expires="\ud800"),
+        lambda: attached(jti="\ud800"),
+        lambda: RevocationNotice(session=SESSION, reason="invite_revoked", invite="\ud800"),
+    ):
+        with pytest.raises(TokenRefused):
+            build()
+
+
 def test_the_shapes_are_frozen_and_refuse_what_no_verifier_would_read() -> None:
     token = mention()
     with pytest.raises(dataclasses.FrozenInstanceError):

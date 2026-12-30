@@ -45,7 +45,7 @@ Its card at `CARD_PATH` declares the extension (`mention_extension`).
 - the route and the header (`A2A_PATH`, `CARD_PATH`, `EXTENSIONS_HEADER`);
 - the shape (`MentionMetadata`) and the card's extension (`mention_extension`).
 
-**Attached agents.** A person's own coding agent (Claude Code, Codex,
+**Attached agents.** A person's own agent (Claude Code, Codex,
 Copilot) is an Agent of its sponsor (*Ann's Claude Code*), listed with their
 agents and reused across sessions. It runs on the sponsor's machine and joins
 a session by invite, as a collaborator does: the invite's code, redeemed with
@@ -195,7 +195,7 @@ CARD_PATH = "/agents/{agent_uid}/a2a/.well-known/agent-card.json"
 #: The header an A2A client activates extensions in, and the agent answers which in.
 EXTENSIONS_HEADER = "A2A-Extensions"
 
-#: The kind of a caller that is an attached agent: a person's own coding agent,
+#: The kind of a caller that is an attached agent: a person's own agent,
 #: run on their machine, in one session it was invited to.
 ATTACHED = "attached"
 
@@ -204,7 +204,7 @@ ATTACHED = "attached"
 Reach = Literal["runtime", "a2a", "attached"]
 REACHES: tuple[str, ...] = ("runtime", "a2a", "attached")
 
-#: The coding agent an attached agent is.
+#: The native agent an attached agent is.
 Client = Literal["claude-code", "codex", "copilot", "other"]
 CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
 

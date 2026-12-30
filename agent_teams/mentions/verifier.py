@@ -12,11 +12,18 @@
   key as its secret or any other), RS256 and every other one are refused
   before a key is looked up;
 - a header that names a key of its own (``jwk``, ``jku``, ``x5u``, ``x5c``…)
-  is refused: the key is the one ai-agents publishes for the ``kid``;
+  is refused: the key is the one ai-agents publishes for the ``kid``; so is
+  one that says an extension must be understood (``crit``) or that the
+  payload is not encoded (``b64``): none is read here;
 - the header's ``typ`` is the shape's, exactly; ``iss`` is ai-agents;
   ``aud`` is the one string the caller says, not a list holding it;
 - ``exp``, ``iat`` and ``jti`` are required; the clock skew allowed is
   bounded (`MAX_LEEWAY_S`); a life longer than the shape's is refused.
+
+Whatever is presented, nothing but `TokenRefused` comes out: a time no clock
+can say, JSON nested past the parser, a string that is half a character are
+refusals like the others, and a refusal's sentence repeats nothing of the
+token but a ``kid`` of the ring.
 
 Whether a ``jti`` was seen before is the caller's to say: it knows what a
 replay is for its kind.
@@ -24,7 +31,9 @@ replay is for its kind.
 **No call per token.** The public keys are held by ``kid`` (`PublishedKeys`):
 read once, held `KEYS_TTL_S`, read again for a ``kid`` not among them, and
 whatever the reason and the outcome at most once every `KEYS_REFETCH_S`. A
-read that fails keeps the keys held. A ``kid`` that is not the ring's costs
+read that fails keeps the keys held. The read itself is bounded: the
+document is streamed and left at 64 KiB, asked unpacked, given one deadline,
+and a redirect is not followed. A ``kid`` that is not the ring's costs
 no read. With no key at all, every token is refused.
 
 **From a coroutine**, `verify_async`: the signature check is pure CPU (tens
@@ -42,7 +51,6 @@ import base64
 import binascii
 import json
 import logging
-import math
 import re
 import threading
 import time
@@ -58,14 +66,24 @@ from agent_teams.mentions.tokens import (
     MAX_JTI_CHARS,
     MAX_LEEWAY_S,
     TokenRefused,
+    number,
 )
 
 __all__ = ["PublishedKeys", "verify", "verify_async"]
 
 logger = logging.getLogger(__name__)
 
-#: Header members that would name the key to verify with: never followed, so refused.
-_KEY_NAMING_HEADERS = ("jwk", "jku", "x5c", "x5u", "x5t", "x5t#S256", "crit")
+#: Header members that would name the key to verify with: never followed, so
+#: refused. A proof carries its own key as ``jwk``, and nothing else of these.
+_OWN_KEY_HEADER = "jwk"
+_KEY_NAMING_HEADERS = (_OWN_KEY_HEADER, "jku", "x5c", "x5u", "x5t", "x5t#S256")
+#: Header members that change how a JWS is read (RFC 7515 ``crit``, RFC 7797
+#: ``b64``): no extension is understood here and the payload is always
+#: base64url, so a header that says either is refused, whatever it says.
+_EXTENSION_HEADERS = ("crit", "b64")
+#: The whole read of the published keys, in seconds: each wait on the
+#: network, and the document from its first byte to its last.
+_READ_TIMEOUT_S = 5.0
 #: More published versions than a rotation ever lists is not the ring's document.
 _MAX_PUBLISHED_KEYS = 16
 _MAX_DOCUMENT_BYTES = 65536
@@ -107,14 +125,30 @@ def unb64url(text: str) -> bytes:
         raise ValueError("not base64url") from error
 
 
-def opened(token: Any, typ: str, what: str = "token") -> tuple[dict[str, Any], bytes, bytes, str]:
+def unjson(data: bytes) -> Any:
+    """
+    :raises ValueError: Not JSON, or JSON nested deeper than the parser goes.
+    """
+    try:
+        return json.loads(data)
+    except RecursionError:
+        raise ValueError("not JSON") from None
+
+
+def opened(
+    token: Any, typ: str, what: str = "token", *, own_key: bool = False
+) -> tuple[dict[str, Any], bytes, bytes, str]:
     """A compact JWS taken apart, nothing of it trusted yet: its header, the
     bytes that were signed, the signature, and the payload still encoded.
 
-    Refused here: anything that is not three base64url parts, an algorithm
-    that is not EdDSA, another ``typ``.
+    Refused here, for a token and for a proof alike: anything that is not
+    three base64url parts, an algorithm that is not EdDSA, another ``typ``,
+    a header that names a key (but ``jwk`` with `own_key`, a proof's), that
+    lists critical extensions (``crit``) or says how the payload is encoded
+    (``b64``).
 
-    :raises TokenRefused: With reason ``malformed``, ``algorithm`` or ``type``.
+    :raises TokenRefused: With reason ``malformed``, ``algorithm``, ``type``
+        or ``header``.
     """
     if not isinstance(token, str) or len(token) > _MAX_TOKEN_CHARS:
         raise TokenRefused("malformed", f"Not a {what}.")
@@ -122,7 +156,7 @@ def opened(token: Any, typ: str, what: str = "token") -> tuple[dict[str, Any], b
     if parts is None:
         raise TokenRefused("malformed", f"Not a {what}.")
     try:
-        header = json.loads(unb64url(parts[1]))
+        header = unjson(unb64url(parts[1]))
         signature = unb64url(parts[3])
     except ValueError:
         raise TokenRefused("malformed", f"Not a {what}.") from None
@@ -130,11 +164,31 @@ def opened(token: Any, typ: str, what: str = "token") -> tuple[dict[str, Any], b
         raise TokenRefused("malformed", f"Not a {what}.")
     algorithm = header.get("alg")
     if algorithm != ALGORITHM:
-        raise TokenRefused(
-            "algorithm", f"Only {ALGORITHM} is accepted; {str(algorithm)[:16]!r} is refused."
+        # Said back only when it is a short plain word: the header is anyone's.
+        said = (
+            f"{algorithm!r}"
+            if isinstance(algorithm, str) and algorithm.isalnum() and len(algorithm) <= 16
+            else "the one it says"
         )
+        raise TokenRefused("algorithm", f"Only {ALGORITHM} is accepted; {said} is refused.")
     if header.get("typ") != typ:
         raise TokenRefused("type", f"Not a {typ} {what}.")
+    named = [
+        name
+        for name in _KEY_NAMING_HEADERS
+        if name in header and not (own_key and name == _OWN_KEY_HEADER)
+    ]
+    if named:
+        raise TokenRefused(
+            "header", f"A header naming its own key ({', '.join(named)}) is refused."
+        )
+    extensions = [name for name in _EXTENSION_HEADERS if name in header]
+    if extensions:
+        raise TokenRefused(
+            "header",
+            f"A header saying {' and '.join(extensions)} is refused: "
+            f"no extension is read, and the payload is base64url.",
+        )
     if len(signature) != _SIGNATURE_BYTES:
         raise TokenRefused("malformed", f"Not a {what}.")
     return header, token[: parts.end(2)].encode("ascii"), signature, parts[2]
@@ -152,19 +206,12 @@ def signed_claims(
     except ed25519()[1]:
         raise TokenRefused("signature", f"The {what}'s signature is not its key's.") from None
     try:
-        claims = json.loads(unb64url(payload))
+        claims = unjson(unb64url(payload))
     except ValueError:
         raise TokenRefused("malformed", f"Not a {what}.") from None
     if not isinstance(claims, dict):
         raise TokenRefused("malformed", f"Not a {what}.")
     return claims
-
-
-def number(claims: dict[str, Any], name: str) -> float:
-    value = claims.get(name)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise TokenRefused("claims", f"`{name}` is missing or not a number.")
-    return value
 
 
 class PublishedKeys:
@@ -221,13 +268,40 @@ class PublishedKeys:
 
     @staticmethod
     def _get(url: str) -> Any:
+        """The document at `url`, read no further than a document of the
+        ring goes: streamed and left as soon as it passes
+        `_MAX_DOCUMENT_BYTES`, asked unpacked (what is counted is what is
+        held), within `_READ_TIMEOUT_S` from the first byte to the last, and
+        from `url` only: a redirect is an error, to another host or the same.
+
+        :raises ValueError: Longer than a document of the ring, packed, or not JSON.
+        :raises TimeoutError: Not whole within the time allowed.
+        """
         import httpx
 
-        response = httpx.get(url, timeout=5.0, headers={"User-Agent": "agent-teams"})
-        response.raise_for_status()
-        if len(response.content) > _MAX_DOCUMENT_BYTES:
-            raise ValueError("not a JWKS document of this ring")
-        return response.json()
+        deadline = time.monotonic() + _READ_TIMEOUT_S
+        body = bytearray()
+        with httpx.stream(
+            "GET",
+            url,
+            timeout=_READ_TIMEOUT_S,
+            follow_redirects=False,
+            headers={"User-Agent": "agent-teams", "Accept-Encoding": "identity"},
+        ) as response:
+            response.raise_for_status()
+            packed = response.headers.get("content-encoding", "identity").strip().lower()
+            declared = response.headers.get("content-length", "0")
+            if packed != "identity" or not declared.isdecimal() or len(declared) > 9:
+                raise ValueError("not a JWKS document of this ring")
+            if int(declared) > _MAX_DOCUMENT_BYTES:
+                raise ValueError("not a JWKS document of this ring")
+            for chunk in response.iter_raw():
+                if len(body) + len(chunk) > _MAX_DOCUMENT_BYTES:
+                    raise ValueError("not a JWKS document of this ring")
+                if time.monotonic() > deadline:
+                    raise TimeoutError("the published keys were not read in time")
+                body += chunk
+        return unjson(bytes(body))
 
     def owns(self, kid: Any) -> bool:
         """Whether `kid` says it is one of the ring's (not whether it is published)."""
@@ -257,9 +331,10 @@ class PublishedKeys:
         return keys
 
     def _unknown(self, kid: Any) -> TokenRefused:
-        return TokenRefused(
-            "key", f"{str(kid or 'No kid')[:64]} is not a published key of {self._name}."
-        )
+        # A `kid` is said back only when it reads as one of the ring's: the
+        # header is anyone's, and a refusal is a sentence a log can hold.
+        said = kid if self.owns(kid) else "The `kid` presented"
+        return TokenRefused("key", f"{said} is not a published key of {self._name}.")
 
     def held(self, kid: Any) -> Any | None:
         """The key of `kid` from those held, with no read and no wait.
@@ -293,6 +368,9 @@ class PublishedKeys:
         key = self.held(kid)
         if key is not None:
             return key
+        # Without the signature library no document is read: said now, as
+        # what to install, and not as a key that is not published.
+        ed25519()
         with self._lock:
             key = self.held(kid)
             if key is not None:
@@ -334,11 +412,6 @@ def _kid(
     if not 0 <= leeway <= MAX_LEEWAY_S:
         raise ValueError(f"`leeway` is between 0 and {int(MAX_LEEWAY_S)} seconds.")
     header, signed, signature, payload = opened(token, shape.TYP)
-    named = [name for name in _KEY_NAMING_HEADERS if name in header]
-    if named:
-        raise TokenRefused(
-            "header", f"A header naming its own key ({', '.join(named)}) is refused."
-        )
     kid = header.get("kid")
     if not isinstance(kid, str) or not kid:
         raise TokenRefused("key", "No kid.")
@@ -366,9 +439,10 @@ def _read(
         raise TokenRefused(
             "claims", f"`jti` is missing or not a string of 1 to {MAX_JTI_CHARS} characters."
         )
+    # Two finite times can be an infinity apart: compared, never converted.
     life = expires_at - issued_at
-    if life < 1 or life > shape.LIFE_S:
-        raise TokenRefused("life", f"A life of {int(life)} s is not within {shape.LIFE_S} s.")
+    if not 1 <= life <= shape.LIFE_S:
+        raise TokenRefused("life", f"The token's life is not within {shape.LIFE_S} s.")
     at = time.time() if now is None else now
     if expires_at <= at - leeway:
         raise TokenRefused("expired", "The token has expired.")

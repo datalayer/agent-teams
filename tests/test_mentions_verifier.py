@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import hmac
+import http.server
 import json
 import subprocess
 import sys
@@ -335,6 +337,90 @@ def test_a_required_claim_missing_is_refused(signer: StandInSigner, keys: Publis
     assert refused(token, AttachedToken, keys, session) == "claims"
 
 
+def test_a_time_no_clock_can_say_is_refused(signer: StandInSigner, keys: PublishedKeys) -> None:
+    session = session_audience(SESSION)
+    header = {"alg": "EdDSA", "kid": signer.kid, "typ": "attached+jwt"}
+    base = signer.claims(attached())
+    huge = 10**400  # 401 digits: an integer to JSON, a number no float holds
+    for changed, reason in (
+        ({"iat": huge}, "claims"),
+        ({"exp": huge}, "claims"),
+        ({"iat": -huge}, "claims"),
+        ({"iat": huge, "exp": huge + 60}, "claims"),
+        ({"nbf": huge}, "claims"),
+        ({"nbf": float("nan")}, "claims"),
+        ({"iat": float("-inf")}, "claims"),
+        # Finite each, and a life no number says.
+        ({"iat": -1e308, "exp": 1e308}, "life"),
+        ({"iat": 1e308, "exp": -1e308}, "life"),
+        ({"iat": 1e308, "exp": 1e308}, "life"),
+        ({"iat": -(10**300), "exp": 10**300}, "life"),
+        ({"exp": 1e308}, "life"),
+    ):
+        token = signer.forged(header, {**base, **changed})
+        with pytest.raises(TokenRefused) as error:
+            verify(token, AttachedToken, keys=keys, audience=session)
+        assert error.value.reason == reason, changed
+        assert len(str(error.value)) < 200
+
+
+def test_a_refusal_never_repeats_what_the_header_says(keys: PublishedKeys) -> None:
+    # The header is anyone's to write: a refusal is a sentence that any
+    # encoder writes and any log holds on one line.
+    claims = {"iss": ISSUER}
+    for header in (
+        {"alg": "EdDSA", "typ": "mention+jwt", "kid": "\ud800"},
+        {"alg": "EdDSA", "typ": "mention+jwt", "kid": "a\nb: c"},
+        {"alg": "EdDSA", "typ": "mention+jwt", "kid": KEYS_NAME + "-v1\n"},
+        {"alg": "\ud800", "typ": "mention+jwt", "kid": KEYS_NAME + "-v1"},
+        {"alg": ["EdDSA"], "typ": "mention+jwt", "kid": KEYS_NAME + "-v1"},
+        {"alg": 10**400, "typ": "mention+jwt", "kid": KEYS_NAME + "-v1"},
+        {"alg": "EdDSA", "typ": "\ud800", "kid": KEYS_NAME + "-v1"},
+        {"alg": "EdDSA", "typ": "mention+jwt", "kid": KEYS_NAME + "-v1", "crit": ["\ud800"]},
+    ):
+        token = f"{part(header)}.{part(claims)}.{b64(b'0' * 64)}"
+        with pytest.raises(TokenRefused) as error:
+            verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+        message = str(error.value)
+        assert message.encode("utf-8") and message.isprintable(), header
+    assert keys.reads == 0
+
+
+def nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+def test_a_header_or_claims_nested_past_any_parser_are_refused(
+    signer: StandInSigner, keys: PublishedKeys
+) -> None:
+    # JSON nested deeper than the interpreter recurses, within a token's size.
+    audience = agent_audience(MENTIONED)
+    deep = nested(1400)
+    claims = part(signer.claims(mention()))
+    for header in (
+        f'{{"alg":"EdDSA","typ":"mention+jwt","kid":"{signer.kid}","x":{deep}}}',
+        f'{{"alg":{deep},"typ":"mention+jwt","kid":"{signer.kid}"}}',
+        f'{{"alg":"EdDSA","typ":{deep},"kid":"{signer.kid}"}}',
+        f'{{"alg":"EdDSA","typ":"mention+jwt","kid":{deep}}}',
+        deep,
+    ):
+        signed = f"{b64(header.encode())}.{claims}"
+        token = f"{signed}.{b64(signer._key.sign(signed.encode()))}"
+        try:
+            verify(token, MentionToken, keys=keys, audience=audience)
+        except TokenRefused as error:
+            assert error.reason in ("malformed", "algorithm", "type", "key"), header[:40]
+    head = part({"alg": "EdDSA", "typ": "mention+jwt", "kid": signer.kid})
+    said = json.dumps(signer.claims(mention()))
+    for payload in (deep, said[:-1] + ',"x":' + deep + "}", said.replace('"ai-agents"', deep)):
+        signed = f"{head}.{b64(payload.encode())}"
+        token = f"{signed}.{b64(signer._key.sign(signed.encode()))}"
+        try:
+            verify(token, MentionToken, keys=keys, audience=audience)
+        except TokenRefused as error:
+            assert error.reason in ("malformed", "issuer"), payload[:40]
+
+
 # ---------------------------------------------------------------------------
 # The published keys
 # ---------------------------------------------------------------------------
@@ -447,6 +533,222 @@ def test_a_document_with_a_private_member_is_refused_whole(
     }
     keys = PublishedKeys(URL, fetch=lambda url: mixed, clock=clock)
     verify(signer.sign(mention()), MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+
+
+def test_a_missing_signature_library_is_said_not_read_as_an_unpublished_key(
+    signer: StandInSigner, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_teams.mentions import verifier
+
+    keys = PublishedKeys(URL, fetch=signer.fetch, clock=clock)
+    token = signer.sign(mention())
+    monkeypatch.setattr(verifier, "_ed25519", None)
+    monkeypatch.setitem(sys.modules, "cryptography.exceptions", None)
+    # Said each time, with what to install; no read is spent and none is held back.
+    for _ in range(3):
+        with pytest.raises(ImportError, match=r"pip install 'agent-teams\[mentions\]'"):
+            verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    assert asyncio.run(_missing(token, keys)) == "ImportError"
+    assert signer.fetches == 0 and keys.reads == 0
+    monkeypatch.undo()
+    verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    assert signer.fetches == 1
+
+
+async def _missing(token: str, keys: PublishedKeys) -> str:
+    try:
+        await verify_async(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    except ImportError as error:
+        return type(error).__name__
+    return "read"
+
+
+# ---------------------------------------------------------------------------
+# The read of the keys, over HTTP
+# ---------------------------------------------------------------------------
+
+
+class Published(http.server.BaseHTTPRequestHandler):
+    """A stand-in for where the keys are published, and for what else may answer there."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_: Any) -> None:
+        pass
+
+    def do_GET(self) -> None:  # http.server's name
+        site = self.server.site  # type: ignore[attr-defined]
+        site.asked.append((self.path, dict(self.headers)))
+        answer = getattr(self, "answer_" + self.path.strip("/").replace("-", "_"))
+        try:
+            answer(site)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
+    def _send(self, body: bytes, status: int = 200, **headers: str) -> None:
+        self.send_response(status)
+        for name, value in {"Content-Length": str(len(body)), **headers}.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def answer_keys(self, site: Any) -> None:
+        self._send(json.dumps(site.document).encode(), Content_Type="application/json")
+
+    def answer_long(self, site: Any) -> None:
+        # More than a document of the ring, and the size said up front.
+        self._send(b" " * 70000 + json.dumps(site.document).encode())
+
+    def answer_endless(self, site: Any) -> None:
+        # No size said: 200 KiB at once, then the rest held back for as long as it is read.
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        chunk = b" " * 4096
+        for _ in range(50):
+            self.wfile.write(b"1000\r\n" + chunk + b"\r\n")
+        self.wfile.flush()
+        site.release.wait(20)
+
+    def answer_packed(self, site: Any) -> None:
+        # 16 MiB of spaces in 16 KiB on the wire.
+        body = gzip.compress(b" " * (16 << 20) + json.dumps(site.document).encode())
+        self._send(body, Content_Encoding="gzip")
+
+    def answer_slow(self, site: Any) -> None:
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for _ in range(100):
+            self.wfile.write(b"1\r\n \r\n")
+            self.wfile.flush()
+            if site.release.wait(0.05):
+                return
+
+    def answer_moved(self, site: Any) -> None:
+        self._send(b"", 302, Location=site.elsewhere + "/keys")
+
+    def answer_moved_here(self, site: Any) -> None:
+        self._send(b"", 307, Location="/keys")
+
+    def answer_not_json(self, site: Any) -> None:
+        self._send(b"<html>" + b"[" * 3000)
+
+    def answer_gone(self, site: Any) -> None:
+        self._send(b"{}", 503)
+
+
+class Site:
+    def __init__(self, document: Any) -> None:
+        self.document = document
+        self.asked: list[tuple[str, dict[str, str]]] = []
+        self.release = threading.Event()
+        self.elsewhere = ""
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Published)
+        self._server.daemon_threads = True
+        self._server.site = self  # type: ignore[attr-defined]
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, args=(0.01,), daemon=True
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        self.release.set()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(5)
+
+
+@pytest.fixture
+def site(signer: StandInSigner) -> Any:
+    opened = Site({"keys": [signer.jwk()]})
+    yield opened
+    opened.close()
+
+
+def test_the_keys_are_read_over_http(signer: StandInSigner, site: Site) -> None:
+    keys = PublishedKeys(site.url + "/keys")
+    token = signer.sign(mention())
+    for _ in range(50):
+        verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    assert [path for path, _ in site.asked] == ["/keys"] and keys.reads == 1
+    # Asked as it is, not packed: what is read is what is counted.
+    said = {name.lower(): value for name, value in site.asked[0][1].items()}
+    assert said["accept-encoding"] == "identity" and said["user-agent"] == "agent-teams"
+
+
+@pytest.mark.parametrize("path", ["/long", "/endless", "/packed"])
+def test_a_document_longer_than_the_rings_is_not_read_to_its_end(
+    signer: StandInSigner, site: Site, path: str
+) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="not a JWKS document of this ring"):
+        PublishedKeys._get(site.url + path)
+    # Refused at the limit: not after the body, and not when the server gives up.
+    assert time.monotonic() - started < 3
+    keys = PublishedKeys(site.url + path)
+    assert refused(signer.sign(mention()), MentionToken, keys, agent_audience(MENTIONED)) == "key"
+
+
+async def test_a_long_document_is_refused_from_a_coroutine_too(
+    signer: StandInSigner, site: Site
+) -> None:
+    keys = PublishedKeys(site.url + "/endless")
+    started = time.monotonic()
+    for _ in range(3):
+        with pytest.raises(TokenRefused) as error:
+            await verify_async(
+                signer.sign(mention()), MentionToken, keys=keys, audience=agent_audience(MENTIONED)
+            )
+        assert error.value.reason == "key"
+    # One read at most every 30 s, the refused one included.
+    assert time.monotonic() - started < 3 and keys.reads == 1 and len(site.asked) == 1
+
+
+def test_a_read_has_one_deadline_however_slowly_it_is_answered(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_teams.mentions import verifier
+
+    monkeypatch.setattr(verifier, "_READ_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        PublishedKeys._get(site.url + "/slow")
+    assert time.monotonic() - started < 3
+
+
+def test_a_redirect_is_not_followed(signer: StandInSigner, site: Site) -> None:
+    elsewhere = Site({"keys": [signer.jwk()]})
+    try:
+        site.elsewhere = elsewhere.url
+        for path in ("/moved", "/moved-here"):
+            with pytest.raises(Exception, match=r"30[27]|[Rr]edirect"):
+                PublishedKeys._get(site.url + path)
+            keys = PublishedKeys(site.url + path)
+            assert (
+                refused(signer.sign(mention()), MentionToken, keys, agent_audience(MENTIONED))
+                == "key"
+            )
+        # Neither to another host nor to its own.
+        assert elsewhere.asked == [] and "/keys" not in [path for path, _ in site.asked]
+    finally:
+        elsewhere.close()
+
+
+@pytest.mark.parametrize("path", ["/not-json", "/gone"])
+def test_what_is_not_the_document_keeps_the_keys_held(
+    signer: StandInSigner, site: Site, clock: Clock, path: str
+) -> None:
+    held = {"url": site.url + "/keys"}
+    keys = PublishedKeys(site.url, fetch=lambda url: PublishedKeys._get(held["url"]), clock=clock)
+    token = signer.sign(mention())
+    verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    held["url"] = site.url + path
+    clock.now += 301
+    verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
+    assert keys.reads == 2 and [asked for asked, _ in site.asked] == ["/keys", path]
 
 
 # ---------------------------------------------------------------------------

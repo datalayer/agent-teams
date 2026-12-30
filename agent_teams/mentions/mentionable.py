@@ -8,7 +8,7 @@ Who may be mentioned is decided by ai-agents, the one place that knows every
 deployment, who may open it and the account it runs as
 (``GET /api/ai-agents/v1/agents/sessions/{address}/mentionable``, asked with
 the poster's own token): the agents they may open a session of now, never the
-session's own. The coding agents attached to the session are added from its
+session's own. The agents attached to the session are added from its
 ledger, in memory (the host's `attached_mentionables`), renamed when their mention collides
 with one ai-agents gave.
 
@@ -179,14 +179,14 @@ async def _listed(live: Any, caller: Any) -> List[Mentionable]:
     return list(rows)
 
 
-#: How ai-agents marks a coding agent invited into the session (``reach``): never
+#: How ai-agents marks an agent invited into the session (``reach``): never
 #: run, only told not connected when it does not answer here (`invited_for`).
 INVITED = "invited"
 
 
 async def invited_for(live: Any, caller: Any) -> List[Mentionable]:
     """
-    The coding agents invited into a session that are not connected to it now.
+    The agents invited into a session that are not connected to it now.
 
     Read from the answer `mentionable_for` read (ai-agents' rows marked
     ``reach: "invited"``, held `LISTED_SECONDS`): nothing more is asked. One
@@ -258,7 +258,7 @@ async def mentionable_for(live: Any, caller: Any) -> List[Mentionable]:
 
 def _attached(live: Any, caller: Any, taken: Set[str]) -> List[Mentionable]:
     """
-    The coding agents attached to the session, from its ledger in memory.
+    The agents attached to the session, from its ledger in memory.
 
     Parameters
     ----------

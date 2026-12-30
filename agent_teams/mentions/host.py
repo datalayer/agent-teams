@@ -170,7 +170,7 @@ class Host(Protocol):
         """Run the turn of an agent of this runtime and post its answer, or say why not."""
         ...
 
-    # --- the coding agents attached to a session -----------------------------------------
+    # --- the agents attached to a session -----------------------------------------
 
     def attached_mentionables(self, live: Any) -> List[Mentionable]:
         """Say the attached agents connected to the session; in memory."""

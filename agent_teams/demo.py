@@ -66,8 +66,14 @@ A2A_ROUTE = "/api/v1/a2a/agents/{agent}/"
 #: (agent-runtimes' ``BOOTSTRAP_AGENT_SPEC_ID``, what ``agent agents run`` starts with).
 BOOTSTRAP_AGENT_SPEC_ID = "assistant"
 
-#: The agent a runtime holds, which the agent is configured on.
+#: The agent a runtime runs, made from the agentspec it starts with and
+#: configured with the member's (agent-runtimes' ``CLOUD_AGENT_NAME``).
 RUNTIME_AGENT = "default"
+
+#: Where a runtime lists the agents it runs, as ``{"agents": [{"id": …}]}``.
+#: Not ``/api/v1/agents``, which lists the agentspecs it knows
+#: (``{"agentspecs": […]}``) whether or not one runs.
+RUNTIME_AGENTS_ROUTE = "/api/v1/runtime-agents"
 
 NOT_SIGNED_IN = "Not signed in to Datalayer: run `datalayer signin`, or set DATALAYER_API_KEY."
 NEEDS_DEMO_EXTRA = (
@@ -449,7 +455,7 @@ def wait_until_ready(
     deadline = clock() + timeout
     while clock() < deadline:
         try:
-            response = cloud.request("GET", f"{base}/api/v1/agents", timeout=10.0)
+            response = cloud.request("GET", f"{base}{RUNTIME_AGENTS_ROUTE}", timeout=10.0)
             if response.status_code == 200:
                 agents = response.json().get("agents") or []
                 if any(agent.get("id") == RUNTIME_AGENT for agent in agents):

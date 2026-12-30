@@ -48,7 +48,7 @@ and the file stores need no platform. Two extras turn the platform on:
   through ai-agents) and clones a seat by forking its session on the runtime
   that holds it, and `--local` reads a self-hosted server's files
   (`AGENT_TEAMS_SESSIONS_PATH`, `AGENT_RUNTIMES_SESSIONS_PATH`) instead.
-- `pip install "agent-teams[shield]"` — a coding agent (Claude Code, Codex,
+- `pip install "agent-teams[shield]"` — a native agent (Claude Code, Codex,
   …) as a team member, run behind the Shield.
 
 Nothing in this package is private to Datalayer: the control plane's routes
@@ -63,7 +63,7 @@ Several agents talk in one session by mention. A person's message that names
 `@researcher` runs a turn of that agent in a session of its own, opened for
 the person who posted it, under the rules and the bill of the account the
 agent runs as; its answer is posted back in the session it was named in,
-stamped as the agent's. A person's own coding agent (Claude Code, Codex)
+stamped as the agent's. A person's own agent (Claude Code, Codex, Copilot)
 joins a session by invite and is mentioned the same way. `agent_teams.mentions`
 holds it:
 
@@ -71,11 +71,12 @@ holds it:
 | --- | --- |
 | `contract` | The kinds, limits and shapes every part shares, and the A2A extension's (`EXTENSION_URI`, `MentionMetadata`, `mention_extension`). |
 | `names` | The agents a text names: exact `@name`, at most three, never the session's own. |
-| `mentionable` | The agents a poster may name in a session: one bounded read of ai-agents, held 30 s, with the runtime's own agents and the attached coding agents. |
+| `mentionable` | The agents a poster may name in a session: one bounded read of ai-agents, held 30 s, with the runtime's own agents and people's own attached agents. |
 | `envelope` | A mention quoted for the agent it names: provenance header, fenced, credentials withheld, capped. |
 | `relay` | A mention routed (handed to ai-agents in one call per message, run on the runtime, or told to an attached agent) and its answer posted back. |
 | `a2a` | A mention sent and answered over A2A: `POST /api/v1/agents/{agent_uid}/a2a/` and the agent's card. Its one credential is a mention token ai-agents signs for that mention (`mention_call`); the poster's sign-in is neither sent nor accepted. |
-| `invites`, `attach`, `attach_tools`, `drive` | A coding agent invited into a session: the invite and its token, the bridge on its sponsor's machine, its MCP tools, and `--drive claude-code\|codex`. |
+| `invites`, `attach`, `attach_tools`, `drive` | A person's own agent invited into a session: the invite and its token, the bridge on its sponsor's machine, its MCP tools, and `--drive claude-code\|codex`. |
+| `client_setup` | That agent's setup written instead of pasted: Claude Code's own `claude mcp` commands, the session's table merged into `~/.codex/config.toml`, its entry merged into `.vscode/mcp.json`; nothing else in those files changes. |
 | `tokens`, `verifier`, `proofs` | What ai-agents signs for a session (the mention token, the attached token, the revocation notice), verified where it is presented with its published keys, and the proofs of the machine key an attached token is bound to. Needs the `mentions` extra. |
 | `host` | The runtime that holds the sessions. |
 
