@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -791,40 +792,74 @@ def test_the_catalogued_team_hosts_accounting(monkeypatch: pytest.MonkeyPatch) -
 PUBLISHED = """
 import json
 from agent_runtimes.agent import launch
-from agent_runtimes.routes import agents, agentspecs
 from agent_runtimes.client.agent_client import build_agent_runtimes_base_url
-listed = [route.path for route in agents.router.routes if "GET" in getattr(route, "methods", ())]
-configure = [route.path for route in agentspecs.router.routes
-             if "POST" in getattr(route, "methods", ())]
 print(json.dumps({
     "launch_is_a_module": type(launch).__name__ == "module",
     "launch": sorted(name for name in ("make_client", "NotSignedIn", "CloudRefused",
-        "read_offer", "choose_environment", "credits_for", "minutes_left") if hasattr(launch, name)),
+        "read_offer", "choose_environment", "credits_for", "minutes_left")
+        if hasattr(launch, name)),
     "runtime_agent": launch.CLOUD_AGENT_NAME,
     "bootstrap": launch.SHIPPED_AGENTSPEC,
     "max_minutes": launch.MAX_MINUTES,
-    "lists_running": agents.router.prefix in listed,
-    "running_route": agents.router.prefix,
-    "running_answer": sorted(agents.AgentListResponse.model_fields),
-    "configures": agentspecs.router.prefix + "/configure" in configure,
-    "configure_route": agentspecs.router.prefix + "/configure",
-    "configure_fields": sorted(agentspecs.ConfigureAppRequest.model_fields),
-    "configure_required": sorted(name for name, field in
-        agentspecs.ConfigureAppRequest.model_fields.items() if field.is_required()),
     "base": build_agent_runtimes_base_url("https://r.test/jupyter/server/pool/x"),
 }))
 """
 
 
-def _has_agent_runtimes() -> bool:
+def _agent_runtimes_folder() -> Path | None:
     import importlib.util
 
-    return importlib.util.find_spec("agent_runtimes") is not None
+    spec = importlib.util.find_spec("agent_runtimes")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations)))
 
 
-@pytest.mark.skipif(not _has_agent_runtimes(), reason="needs agent-runtimes (agent-teams[demo])")
+def _routes(module: str) -> tuple[str, dict[tuple[str, str], Any], dict[str, Any]]:
+    """A routes module of agent-runtimes as it is written: its router's
+    prefix, its handlers by (method, path), its classes by name. Read, not
+    imported: its routes import what the `demo` extra does not install."""
+    import ast
+
+    folder = _agent_runtimes_folder()
+    assert folder is not None
+    tree = ast.parse((folder / "routes" / f"{module}.py").read_text(encoding="utf-8"))
+    prefix, handlers, classes = "", {}, {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "router":
+            [prefix] = [k.value.value for k in node.value.keywords if k.arg == "prefix"]  # type: ignore[attr-defined]
+        if isinstance(node, ast.ClassDef):
+            classes[node.name] = node
+        if isinstance(node, ast.AsyncFunctionDef):
+            for decorator in node.decorator_list:
+                call = decorator if isinstance(decorator, ast.Call) else None
+                owner = getattr(getattr(call, "func", None), "value", None)
+                if call is not None and getattr(owner, "id", "") == "router" and call.args:
+                    handlers[(call.func.attr, call.args[0].value)] = (call, node)  # type: ignore[attr-defined]
+    return prefix, handlers, classes
+
+
+def _fields(model: Any) -> dict[str, bool]:
+    """A pydantic model's fields as its class says them: whether each is required."""
+    import ast
+
+    fields = {}
+    for node in model.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            value = node.value
+            first = value.args[0] if isinstance(value, ast.Call) and value.args else value
+            fields[node.target.id] = value is None or (
+                isinstance(first, ast.Constant) and first.value is Ellipsis
+            )
+    return fields
+
+
+@pytest.mark.skipif(
+    _agent_runtimes_folder() is None, reason="needs agent-runtimes (agent-teams[demo])"
+)
 def test_the_handshake_is_the_one_agent_runtimes_publishes() -> None:
     """The routes, ids and fields the demo says, read from agent-runtimes as it is installed."""
+    import ast
     import json
     import subprocess
     import sys
@@ -840,12 +875,23 @@ def test_the_handshake_is_the_one_agent_runtimes_publishes() -> None:
     assert said["runtime_agent"] == demo.RUNTIME_AGENT
     assert said["bootstrap"] == demo.BOOTSTRAP_AGENT_SPEC_ID
     assert said["max_minutes"] == demo.MAX_MINUTES
-    # The agents that run are listed at /runtime-agents, as {"agents": [...]}.
-    assert said["lists_running"] and said["running_answer"] == ["agents"]
-    assert "/api/v1" + said["running_route"] == demo.RUNTIME_AGENTS_ROUTE
-    # /agents/configure takes what `configure_body` sends, and needs the agentspec alone.
-    assert said["configures"] and said["configure_route"] == "/agents/configure"
-    member = demo.Member(id="accounting", runs_in="runtime", document={"id": "accounting"})
-    assert set(demo.configure_body(member, BASE)) <= set(said["configure_fields"])
-    assert said["configure_required"] == ["agentspec"]
     assert said["base"] == "https://r.test/agent-runtimes/pool/x"
+
+    # The agents that run are listed at /runtime-agents, as {"agents": [...]}.
+    prefix, handlers, classes = _routes("agents")
+    assert "/api/v1" + prefix == demo.RUNTIME_AGENTS_ROUTE
+    listing, _ = handlers[("get", "")]
+    [answer] = [k.value.id for k in listing.keywords if k.arg == "response_model"]
+    assert list(_fields(classes[answer])) == ["agents"]
+    # /agents lists the agentspecs a runtime knows: another answer, never read.
+    prefix, handlers, classes = _routes("agentspecs")
+    assert prefix == "/agents"
+    _, known = handlers[("get", "")]
+    [returned] = [node.value for node in ast.walk(known) if isinstance(node, ast.Return)]
+    assert [key.value for key in returned.keys] == ["agentspecs"]
+    # /agents/configure takes what `configure_body` sends, and needs the agentspec alone.
+    assert ("post", "/configure") in handlers
+    fields = _fields(classes["ConfigureAppRequest"])
+    member = demo.Member(id="accounting", runs_in="runtime", document={"id": "accounting"})
+    assert set(demo.configure_body(member, BASE)) <= set(fields)
+    assert [name for name, required in fields.items() if required] == ["agentspec"]
