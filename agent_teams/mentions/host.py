@@ -144,12 +144,20 @@ class Host(Protocol):
     def listen(
         self, base: str, token: str, session_uid: str, **how: Any
     ) -> AsyncIterator[Mapping[str, Any]]:
-        """Read a session's ui socket from a terminal: each op's body as it comes."""
+        """Read a session's ui socket from a terminal: each op's body as it comes.
+
+        ``how`` says the reader's ``channel``, a ``connect`` standing in for
+        the socket's, and ``opened``: awaited once per connection, as soon
+        as it is welcomed, with ``send(text)``, which writes one frame on
+        that connection (a bridge's waits, `contract.wait_frame`).
+        """
         ...
 
     # --- the agents of this runtime never deployed -------------------------------------
 
-    def agents_here(self, live: Any, caller: Any, listed: Set[str]) -> List[Mentionable]:
+    def agents_here(
+        self, live: Any, caller: Any, listed: Set[str]
+    ) -> List[Mentionable]:
         """Say the runtime's own agents its owner may mention, none of ``listed``; in memory."""
         ...
 

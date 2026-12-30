@@ -17,15 +17,19 @@ most `ATTACHED_POSTS_PER_MINUTE` a minute and `ATTACHED_POSTS_PER_HOUR` an
 hour. A refusal (`PostRefused`, 429) is one sentence the agent reads; nobody
 in the session is told. A refused post counts for nothing.
 
-**Presence.** An attached agent is present while it holds a wait open on
-the session (its bridge's subscription to the session, which its
-``session_wait`` reads), and for `ATTACHED_PRESENT_S` after its last one
-closed: a bridge that connects again in that time never left. Its join and
-its token's life say nothing of it. An agent not present is away: it is
-listed so, and a mention of it is refused at once (`not_attached`), never
-held.
+**Presence.** An attached agent is present while it waits for a mention
+(its ``session_wait``, a hook's ``agent sessions wait``, a driver's: each
+said open and closed by its bridge, `contract.WAIT_FRAME`), while it holds
+a mention handed to it, and for `ATTACHED_PRESENT_S` after the last of
+these: its last wait closed, or its answer posted. A bridge that is up with
+nobody waiting says no wait, so its socket alone makes nobody present; for
+the clients that are pushed their mentions and call no wait
+(`contract.SOCKET_WAITS`: Claude Code, as a channel) the runtime counts the
+socket as the wait. Its join and its token's life say nothing of it. An
+agent not present is away: it is listed so, and a mention of it is refused
+at once (`not_attached`), never held.
 
-**Cost.** Nothing is read but the object: `admit` is a few comparisons and
+**Cost.** Nothing is read but the object: `check` is a few comparisons, `admit` those and
 one append to a deque of `ATTACHED_POSTS_PER_HOUR` times at most; `present`
 compares one time with the clock. No timer, no task and no store. Every
 call is given the time (a monotonic clock's, the same one for an agent's
@@ -127,7 +131,8 @@ class Safeguard:
     def __init__(self) -> None:
         #: The waits it holds open now.
         self.waits = 0
-        #: When its last wait closed; never, until one did.
+        #: When it was heard last with no wait open: its last wait closed,
+        #: or its answer posted; never, until one was.
         self.closed_at = float("-inf")
         #: The mention open for it, ``""`` for none.
         self.mention = ""
@@ -161,7 +166,8 @@ class Safeguard:
 
     def present(self, now: float) -> bool:
         """
-        Whether the agent is present: a wait open, or one closed less than
+        Whether the agent is present: a wait open, a mention it holds, or
+        its last wait closed (or its answer posted) less than
         `ATTACHED_PRESENT_S` ago.
 
         Parameters
@@ -174,7 +180,7 @@ class Safeguard:
         bool
             False for an agent that is away.
         """
-        return self.waits > 0 or now - self.closed_at < ATTACHED_PRESENT_S
+        return self.waits > 0 or bool(self.mention) or now - self.closed_at < ATTACHED_PRESENT_S
 
     # --- posts -----------------------------------------------------------------------------
 
@@ -192,21 +198,29 @@ class Safeguard:
         self.answered = False
         self.progress = 0
 
-    def mention_closed(self, answered: bool) -> None:
+    def mention_closed(self, now: float, answered: bool) -> None:
         """
         The open mention ended: answered, or its deadline passed.
 
         Parameters
         ----------
+        now : float
+            The time, in seconds.
         answered : bool
-            Whether the agent answered it.
+            Whether the agent answered it: its answer was heard now, so it
+            stays present `ATTACHED_PRESENT_S` more, the time to wait again.
+            A deadline passed says nothing of it.
         """
         self.mention = ""
         self.answered = answered
+        if answered and now > self.closed_at:
+            self.closed_at = now
 
-    def admit(self, now: float, reply: str = "") -> None:
+    def check(self, now: float, reply: str = "") -> None:
         """
-        Admit one post of the agent, and count it.
+        Say whether one post of the agent would be admitted now, counting
+        nothing: what a post is asked before anything is done with its
+        text, and again by `admit` where it is kept.
 
         Parameters
         ----------
@@ -220,7 +234,7 @@ class Safeguard:
         PostRefused
             No mention is open, the post answers another one, the progress
             posts of the mention are spent, or the minute's or the hour's
-            posts are. Nothing is counted then.
+            posts are.
         """
         if not self.mention:
             raise PostRefused(MENTION_ANSWERED if self.answered else NO_MENTION)
@@ -234,6 +248,27 @@ class Safeguard:
             raise PostRefused(TOO_MANY_A_MINUTE.format(most=ATTACHED_POSTS_PER_MINUTE))
         if made >= ATTACHED_POSTS_PER_HOUR and now - posts[0] < 3600.0:
             raise PostRefused(TOO_MANY_AN_HOUR.format(most=ATTACHED_POSTS_PER_HOUR))
-        posts.append(now)
+
+    def admit(self, now: float, reply: str = "") -> None:
+        """
+        Admit one post of the agent, and count it: called where the post
+        is kept, with nothing awaited between the two, so what is counted
+        is what was posted. An answer closes its mention there too
+        (`mention_closed`).
+
+        Parameters
+        ----------
+        now : float
+            The time, in seconds.
+        reply : str
+            The mention the post answers, ``""`` for a progress post.
+
+        Raises
+        ------
+        PostRefused
+            What `check` refuses. Nothing is counted then.
+        """
+        self.check(now, reply)
+        self.posts.append(now)
         if not reply:
             self.progress += 1

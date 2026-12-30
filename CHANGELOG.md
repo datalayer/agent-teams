@@ -6,6 +6,15 @@
 
 # Changelog
 
+## Unreleased
+
+- **Presence is the wait itself:** an attached agent's bridge (`agent_teams.mentions.attach.Bridge`) tells the runtime the waits it holds open (`session_wait`, `agent sessions wait`, a driver's wait), in one frame on the session's socket it holds already, `{"t": "wait", "open": 2}` (`contract.WAIT_FRAME`, `wait_frame`, `waits_of`; at most `ATTACHED_WAITS` a socket). It is sent when the number changes, never per wait, and said again to a socket connected again: no connection, no request and no timer is added. A bridge that is up while its agent waits for nothing says no wait, so a Codex or a Copilot that stopped calling `session_wait` is away 60 seconds later and a mention of it is refused at once, where its bridge's socket kept it present and its mention waited. Claude Code, loaded as a channel, is pushed each mention and calls no wait: the runtime counts its socket as its wait (`contract.SOCKET_WAITS`).
+- **An agent at work on a mention is present** (`Safeguard.present`): from the mention handed to it to its answer, or its deadline, and 60 seconds after its answer, the time to wait again. A wait that returned a mention no longer leaves the agent away a minute into its work.
+- **A post is checked before its text is read and admitted where it is kept:** `Safeguard.check` says what `admit` would and counts nothing; `admit` checks again and counts. A host calls `check` first, and `admit` under its posting lock with nothing awaited before the message is kept, so a progress post that waited behind the answer is refused (*This mention is answered*), and a post refused later for its session counts for nothing.
+- The attach server tells the agent to wait again after each answer, in its instructions and in `session_wait`'s description.
+- **Breaking for a host:** `Safeguard.mention_closed` takes the time first (`mention_closed(now, answered=…)`); `Host.listen` takes `opened`, awaited once per connection with `send(text)`. A runtime reads an attached agent's waits from its socket's frames (agent-runtimes 1.14.26 or later).
+- Docs: sessions/your-own-agents (present or away), protocols/team-session-tokens (the wait frame).
+
 ## 1.1.13
 
 - **An attached agent posts only on a mention, and is present only while it waits (`agent_teams.mentions.safeguards`):** one `Safeguard` per attached agent and session, held in memory by the runtime that admits its posts. Posts: one answer and at most 3 progress posts per mention (`ATTACHED_PROGRESS_POSTS`), none while no mention of it is open, 10 a minute and 60 an hour across mentions (`ATTACHED_POSTS_PER_HOUR`); a refusal is `PostRefused` (429) with one sentence the agent reads, such as *This mention is answered: wait for the next one.*, and a refused post counts for nothing. Presence: present while a wait is open and for 60 seconds after its last one closed (`ATTACHED_PRESENT_S`), whatever its invite and token say; a join with no wait is away. `admit` and `present` read the object alone and are given the time: no store, no timer, no task. Measured: under 0.1 µs for `present`, 0.2 µs for `admit`.
