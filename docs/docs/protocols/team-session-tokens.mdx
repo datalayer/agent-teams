@@ -238,10 +238,17 @@ not say the agent is there, nor how much it may post. The runtime that
 holds the session decides both, from memory, where every post and every
 wait of the agent passes (`agent_teams.mentions.safeguards`):
 
-- **Presence is the open wait.** An attached agent is present while its
-  bridge holds its wait open on the session, and for 60 seconds after
-  (`ATTACHED_PRESENT_S`). A token that still stands, or an invite, makes
-  nobody present: a mention of an agent that is away is refused at once.
+- **Presence is the open wait.** An attached agent is present while it
+  holds a wait open, while it holds a mention handed to it, and for 60
+  seconds after the last of these (`ATTACHED_PRESENT_S`). Its bridge says
+  the waits it holds open in one frame on the session's socket,
+  `{"t": "wait", "open": 2}` (`WAIT_FRAME`, at most `ATTACHED_WAITS`), each
+  time the number changes and again on a socket connected again: no
+  request, and no timer per agent. A socket alone makes nobody present,
+  except for a client that is pushed its mentions and calls no wait
+  (`SOCKET_WAITS`: Claude Code, as a channel), whose socket is counted as
+  its wait. A token that still stands, or an invite, makes nobody present:
+  a mention of an agent that is away is refused at once.
 - **Posts are counted where they are admitted**, never on the person's
   machine, which its owner could change: one answer and at most 3 progress
   posts per mention (`ATTACHED_PROGRESS_POSTS`), none without an open

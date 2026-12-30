@@ -81,8 +81,8 @@ _KEY_NAMING_HEADERS = (_OWN_KEY_HEADER, "jku", "x5c", "x5u", "x5t", "x5t#S256")
 #: ``b64``): no extension is understood here and the payload is always
 #: base64url, so a header that says either is refused, whatever it says.
 _EXTENSION_HEADERS = ("crit", "b64")
-#: The whole read of the published keys, in seconds: each wait on the
-#: network, and the document from its first byte to its last.
+#: The whole read of the published keys, in seconds: one deadline from the
+#: request to the document's last byte, whatever each wait on the network.
 _READ_TIMEOUT_S = 5.0
 #: More published versions than a rotation ever lists is not the ring's document.
 _MAX_PUBLISHED_KEYS = 16
@@ -271,37 +271,70 @@ class PublishedKeys:
         """The document at `url`, read no further than a document of the
         ring goes: streamed and left as soon as it passes
         `_MAX_DOCUMENT_BYTES`, asked unpacked (what is counted is what is
-        held), within `_READ_TIMEOUT_S` from the first byte to the last, and
-        from `url` only: a redirect is an error, to another host or the same.
+        held), and from `url` only: a redirect is an error, to another host
+        or the same.
+
+        One deadline, `_READ_TIMEOUT_S`, runs from the request to the last
+        byte: the connection, the answer's head, its body and its end. The
+        read is a task that is cancelled at the deadline, which closes the
+        connection wherever it waits, so an answer dripped a byte at a
+        time, head or body, never buys another wait. It runs on a loop of
+        its own, in a thread of its own when the caller's thread runs one.
 
         :raises ValueError: Longer than a document of the ring, packed, or not JSON.
         :raises TimeoutError: Not whole within the time allowed.
         """
+        import asyncio
+
         import httpx
 
-        deadline = time.monotonic() + _READ_TIMEOUT_S
-        body = bytearray()
-        with httpx.stream(
-            "GET",
-            url,
-            timeout=_READ_TIMEOUT_S,
-            follow_redirects=False,
-            headers={"User-Agent": "agent-teams", "Accept-Encoding": "identity"},
-        ) as response:
-            response.raise_for_status()
-            packed = response.headers.get("content-encoding", "identity").strip().lower()
-            declared = response.headers.get("content-length", "0")
-            if packed != "identity" or not declared.isdecimal() or len(declared) > 9:
-                raise ValueError("not a JWKS document of this ring")
-            if int(declared) > _MAX_DOCUMENT_BYTES:
-                raise ValueError("not a JWKS document of this ring")
-            for chunk in response.iter_raw():
-                if len(body) + len(chunk) > _MAX_DOCUMENT_BYTES:
-                    raise ValueError("not a JWKS document of this ring")
-                if time.monotonic() > deadline:
-                    raise TimeoutError("the published keys were not read in time")
-                body += chunk
-        return unjson(bytes(body))
+        async def read() -> bytes:
+            body = bytearray()
+            async with httpx.AsyncClient(timeout=_READ_TIMEOUT_S, follow_redirects=False) as client:
+                async with client.stream(
+                    "GET",
+                    url,
+                    headers={"User-Agent": "agent-teams", "Accept-Encoding": "identity"},
+                ) as response:
+                    response.raise_for_status()
+                    packed = response.headers.get("content-encoding", "identity").strip().lower()
+                    declared = response.headers.get("content-length", "0")
+                    if packed != "identity" or not declared.isdecimal() or len(declared) > 9:
+                        raise ValueError("not a JWKS document of this ring")
+                    if int(declared) > _MAX_DOCUMENT_BYTES:
+                        raise ValueError("not a JWKS document of this ring")
+                    async for chunk in response.aiter_raw():
+                        if len(body) + len(chunk) > _MAX_DOCUMENT_BYTES:
+                            raise ValueError("not a JWKS document of this ring")
+                        body += chunk
+            return bytes(body)
+
+        async def bounded() -> bytes:
+            try:
+                return await asyncio.wait_for(read(), _READ_TIMEOUT_S)
+            except (asyncio.TimeoutError, httpx.TimeoutException):
+                raise TimeoutError("the published keys were not read in time") from None
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return unjson(asyncio.run(bounded()))
+        # This thread runs a loop already: the read has its own.
+        answered: list[Any] = []
+
+        def work() -> None:
+            try:
+                answered.append((asyncio.run(bounded()), None))
+            except BaseException as error:  # noqa: BLE001 - raised in the caller
+                answered.append((None, error))
+
+        thread = threading.Thread(target=work, name="agent-teams-keys", daemon=True)
+        thread.start()
+        thread.join()
+        body, error = answered[0]
+        if error is not None:
+            raise error
+        return unjson(body)
 
     def owns(self, kid: Any) -> bool:
         """Whether `kid` says it is one of the ring's (not whether it is published)."""

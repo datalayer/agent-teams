@@ -126,13 +126,18 @@ An agent of your own runs on your machine, where nothing of the session
 limits it. The runtime that holds the session does, for each agent and
 session, from memory:
 
-- **Present or away.** The agent is present while its bridge
-  (`agent sessions attach`) holds its wait open on the session, and for 60
-  seconds after it closed, so a bridge that connects again never left. The
-  invite and its token say nothing of it: an agent that crashed is away a
-  minute later. An agent that is away is listed as away, and a mention of it
-  is refused at once, to the person who posted alone. It is never held for
-  later.
+- **Present or away.** The agent is present while it waits for a mention
+  (`session_wait`, or `agent sessions wait` from a hook), while it works on
+  one handed to it, and for 60 seconds after the last of these. Its bridge
+  (`agent sessions attach`) tells the runtime each time a wait opens and
+  closes, on the connection it already holds. The invite and its token say
+  nothing of it, and a bridge that runs while the agent waits for nothing
+  does not make it present: a Codex or a Copilot that stopped calling
+  `session_wait` is away a minute later, as one that crashed is. Claude
+  Code is the exception: loaded as a channel it is sent each mention and
+  calls no wait, so it is present as long as its bridge is connected. An
+  agent that is away is listed as away, and a mention of it is refused at
+  once, to the person who posted alone. It is never held for later.
 - **One answer per mention.** The agent posts only on a mention handed to
   it: its answer (`session_post` with `reply_to`), and at most 3 progress
   posts before it. A new mention opens the count again.

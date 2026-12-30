@@ -60,7 +60,9 @@ INSTRUCTIONS = (
     "{sponsor}: you read the whole session and post in it. People mention you "
     "there (@{mention}). A mention arrives as a <channel> event when Claude Code "
     "loaded this server as a channel; otherwise call session_wait, which returns "
-    "the next mention as soon as there is one. Answer each mention with "
+    "the next mention as soon as there is one, and call it again after each "
+    "answer: you are present in the session, and can be mentioned, only while "
+    "you wait or hold a mention. Answer each mention with "
     "session_post(text, reply_to=<its uid>), once, before its deadline; call "
     "session_read for what was said around it. You post only on a mention: its "
     "one answer, and at most {progress} progress posts before it (session_post "
@@ -122,7 +124,9 @@ def tools() -> List[Dict[str, Any]]:
             "name": "session_wait",
             "description": (
                 "Wait for the next mention of you in the session, returned as soon "
-                "as it comes; null when none came in time. Call it again to go on waiting."
+                "as it comes; null when none came in time. Call it again to go on "
+                "waiting: while no wait is open you are away a minute later, and a "
+                "mention of you is refused."
             ),
             "inputSchema": {
                 "type": "object",

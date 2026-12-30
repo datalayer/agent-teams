@@ -112,6 +112,7 @@ __all__ = [
     "ATTACHED_PRESENT_S",
     "ATTACHED_PROGRESS_POSTS",
     "ATTACHED_TOKEN_S",
+    "ATTACHED_WAITS",
     "CLIENTS",
     "INVITE_CODE_S",
     "INVITE_HOURS",
@@ -122,6 +123,8 @@ __all__ = [
     "QUEUED_MENTIONS",
     "READ_ROWS",
     "REACHES",
+    "SOCKET_WAITS",
+    "WAIT_FRAME",
     "AttachedGrant",
     "AttachedMention",
     "Client",
@@ -130,6 +133,8 @@ __all__ = [
     "SessionInvite",
     "Sponsor",
     "attached_author",
+    "wait_frame",
+    "waits_of",
     "CONTEXT_CHARS",
     "CONTEXT_MESSAGES",
     "EXTENSION_URI",
@@ -228,6 +233,14 @@ ATTACHED_POSTS_PER_MINUTE = 10
 ATTACHED_POSTS_PER_HOUR = 60
 #: How long an attached agent stays present after its last wait closed, in seconds.
 ATTACHED_PRESENT_S = 60
+#: The frame an attached agent's bridge tells the runtime its open waits
+#: with, on the session's ui socket it holds already: ``{"t": "wait", "open": n}``.
+WAIT_FRAME = "wait"
+#: The waits one socket of an attached agent says open at most.
+ATTACHED_WAITS = 8
+#: The clients whose socket is itself a wait: Claude Code, loaded as a
+#: channel, is pushed each mention and calls no wait.
+SOCKET_WAITS: tuple[str, ...] = ("claude-code",)
 #: The messages one read of the session answers an attached agent at most.
 READ_ROWS = 50
 #: How long an invite stands by default, and at most.
@@ -623,6 +636,60 @@ def only_for_of(frame: str) -> str:
     body = op.get("body") if isinstance(op, dict) else None
     named = body.get(ONLY_FOR) if isinstance(body, dict) else None
     return str(named) if named else ""
+
+
+def wait_frame(waits: int) -> str:
+    """
+    Say the waits a bridge holds open, as the frame its socket sends.
+
+    Parameters
+    ----------
+    waits : int
+        How many are open now; more than `ATTACHED_WAITS` are said as that many.
+
+    Returns
+    -------
+    str
+        ``{"t":"wait","open":2}``.
+    """
+    return f'{{"t":"{WAIT_FRAME}","open":{max(0, min(int(waits), ATTACHED_WAITS))}}}'
+
+
+#: What a wait frame holds: its type written out, or an escape (JSON lets
+#: any character of a string be written ``\\uXXXX``). Asked before a frame
+#: is parsed, so a frame with neither costs two searches and no parse.
+_WAIT_MARK = f'"{WAIT_FRAME}"'
+_ESCAPE = "\\"
+
+
+def waits_of(frame: str) -> Optional[int]:
+    """
+    Read the waits a frame of an attached agent's socket says open.
+
+    Parameters
+    ----------
+    frame : str
+        A frame, as the socket received it.
+
+    Returns
+    -------
+    int or None
+        The waits open on that socket now; ``None`` for any other frame.
+
+    Raises
+    ------
+    ValueError
+        A wait frame that says no whole number from 0 to `ATTACHED_WAITS`.
+    """
+    if _WAIT_MARK not in frame and _ESCAPE not in frame:
+        return None
+    said = json.loads(frame)
+    if not isinstance(said, dict) or said.get("t") != WAIT_FRAME:
+        return None
+    waits = said.get("open")
+    if type(waits) is not int or not 0 <= waits <= ATTACHED_WAITS:
+        raise ValueError(f"A wait frame says 0 to {ATTACHED_WAITS} waits open.")
+    return waits
 
 
 class MentionableFor(Protocol):

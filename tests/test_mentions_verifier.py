@@ -626,6 +626,29 @@ class Published(http.server.BaseHTTPRequestHandler):
             if site.release.wait(0.05):
                 return
 
+    def answer_drip_headers(self, site: Any) -> None:
+        # The answer's head, a few bytes at a time: never one wait too long.
+        head = b"HTTP/1.1 200 OK\r\n" + b"".join(
+            b"X-Pad-%d: %s\r\n" % (n, b"x" * 20) for n in range(60)
+        )
+        for at in range(0, len(head), 16):
+            self.wfile.write(head[at : at + 16])
+            self.wfile.flush()
+            if site.release.wait(0.05):
+                return
+
+    def answer_drip_body(self, site: Any) -> None:
+        # A body whose every chunk comes just before a wait would be too long.
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.flush()
+        for _ in range(20):
+            if site.release.wait(0.4):
+                return
+            self.wfile.write(b"1\r\n \r\n")
+            self.wfile.flush()
+
     def answer_moved(self, site: Any) -> None:
         self._send(b"", 302, Location=site.elsewhere + "/keys")
 
@@ -717,6 +740,33 @@ def test_a_read_has_one_deadline_however_slowly_it_is_answered(
     with pytest.raises(TimeoutError):
         PublishedKeys._get(site.url + "/slow")
     assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("path", ["/drip-headers", "/drip-body", "/slow"])
+def test_the_deadline_is_one_over_the_head_the_body_and_the_end(
+    site: Site, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from agent_teams.mentions import verifier
+
+    monkeypatch.setattr(verifier, "_READ_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        PublishedKeys._get(site.url + path)
+    # The bound said, and the time to let go of the connection: never a
+    # second wait as long as the first.
+    assert 0.45 < time.monotonic() - started < 0.75
+
+
+async def test_the_deadline_holds_from_a_coroutine_too(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_teams.mentions import verifier
+
+    monkeypatch.setattr(verifier, "_READ_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        PublishedKeys._get(site.url + "/drip-headers")
+    assert time.monotonic() - started < 0.75
 
 
 def test_a_redirect_is_not_followed(signer: StandInSigner, site: Site) -> None:

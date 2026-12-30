@@ -13,9 +13,17 @@ session's ui socket with the attached token (the host's `listen`, what
   ``to`` is its uid), once, until it is answered or its deadline passes;
 - hands the next one to whoever waits (`next_mention`): the agent's
   ``session_wait`` tool, ``agent sessions wait`` (a hook) through a local
-  socket (`serve_waits`), or the channel push of Claude Code;
+  socket (`serve_waits`: a wait whose caller left is closed at once, and
+  a mention taken for it is kept for the next), or the channel push of
+  Claude Code;
 - reads the session from a cursor (`read`) and posts in it (`post`), the
   answer to a mention replying to it, once.
+
+The bridge tells the runtime the waits it holds open (`next_mention`), on
+the socket it holds already (`contract.WAIT_FRAME`: one small frame when
+the number changes, the number said again to a socket connected again): the
+runtime reads the agent's presence from them, so a bridge that is up with
+nobody waiting makes nobody present. No connection and no timer is added.
 
 Nothing polls: mentions are pushed on the socket and waiters are woken. The
 attached token lives `ATTACHED_TOKEN_S`; the bridge renews it with the
@@ -36,7 +44,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Set, cast
 
-from .contract import MENTION_OP, AttachedMention
+from .contract import MENTION_OP, AttachedMention, wait_frame
 from .host import host
 from .invites import Grant
 
@@ -142,6 +150,9 @@ class Bridge:
         #: Told of each mention as it comes (the channel push).
         self.pushers: List[Callable[[AttachedMention], Awaitable[None]]] = []
         self._arrived = asyncio.Event()
+        #: The waits open now (`next_mention`), told to the runtime as they change.
+        self.waits = 0
+        self._waits_changed = asyncio.Event()
 
     @property
     def agent_uid(self) -> str:
@@ -214,23 +225,65 @@ class Bridge:
         """
         loop = asyncio.get_running_loop()
         end = None if timeout is None else loop.time() + max(0.0, timeout)
-        while True:
-            if self.stopped:
-                raise AttachRefused(self.stopped)
-            self._drop_late()
-            if self.waiting:
-                return self.waiting.popleft()
-            self._arrived.clear()
-            if end is None:
-                await self._arrived.wait()
-                continue
-            left = end - loop.time()
-            if left <= 0:
-                return None
-            try:
-                await asyncio.wait_for(self._arrived.wait(), left)
-            except asyncio.TimeoutError:
-                return None
+        # A wait is open from here to its return: the runtime is told the
+        # number when it changed (`_tell_waits`), so one answered at once,
+        # which never yields, says nothing.
+        self.waits += 1
+        self._waits_changed.set()
+        try:
+            while True:
+                if self.stopped:
+                    raise AttachRefused(self.stopped)
+                self._drop_late()
+                if self.waiting:
+                    return self.waiting.popleft()
+                self._arrived.clear()
+                if end is None:
+                    await self._arrived.wait()
+                    continue
+                left = end - loop.time()
+                if left <= 0:
+                    return None
+                try:
+                    await asyncio.wait_for(self._arrived.wait(), left)
+                except asyncio.TimeoutError:
+                    return None
+        finally:
+            self.waits -= 1
+            self._waits_changed.set()
+
+    async def _tell_waits(self, send: Callable[[str], Awaitable[None]]) -> None:
+        """Tell one socket the waits open, each time the number changed: a
+        new socket holds none, so one connected again is told the number
+        open then. One frame per change, never per wait: several changes
+        heard at once are told as the last.
+        """
+        told = 0
+        try:
+            while True:
+                self._waits_changed.clear()
+                if self.waits != told:
+                    told = self.waits
+                    await send(wait_frame(told))
+                    continue
+                await self._waits_changed.wait()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the socket closed: the next one is told
+            logger.debug("The waits were not told: %s", error)
+
+    def give_back(self, mention: AttachedMention) -> None:
+        """
+        Keep a mention a wait took for a caller that left before it was
+        handed over: first in line again, for the next wait.
+
+        Parameters
+        ----------
+        mention : AttachedMention
+            The mention taken.
+        """
+        self.waiting.appendleft(mention)
+        self._arrived.set()
 
     def drain(self) -> List[AttachedMention]:
         """
@@ -349,16 +402,31 @@ class Bridge:
     # --- the socket -----------------------------------------------------------------------
 
     async def _listen(self) -> None:
-        """Read the session's socket with the current token, keeping the mentions."""
-        async for body in host().listen(
-            self.base,
-            self.grant.token,
-            self.session_uid,
-            channel="",
-            connect=self._connect,
-        ):
-            if MENTION_OP in body:
-                self.heard(body[MENTION_OP])
+        """Read the session's socket with the current token, keeping the
+        mentions, and telling it the waits open (`_tell_waits`).
+        """
+        telling: List["asyncio.Task[None]"] = []
+
+        async def opened(send: Callable[[str], Awaitable[None]]) -> None:
+            # Welcomed, once per connection: the one before is told no more.
+            for one in telling:
+                one.cancel()
+            telling[:] = [asyncio.ensure_future(self._tell_waits(send))]
+
+        try:
+            async for body in host().listen(
+                self.base,
+                self.grant.token,
+                self.session_uid,
+                channel="",
+                connect=self._connect,
+                opened=opened,
+            ):
+                if MENTION_OP in body:
+                    self.heard(body[MENTION_OP])
+        finally:
+            for one in telling:
+                one.cancel()
 
     async def run(self) -> None:
         """
@@ -426,22 +494,54 @@ class Bridge:
         async def answer(
             reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ) -> None:
+            taken: Optional[AttachedMention] = None
             try:
                 asked = json.loads((await reader.readline()) or b"{}")
                 if asked.get("drain"):
                     said: Dict[str, Any] = {"mentions": self.drain()}
                 else:
-                    one = await self.next_mention(
-                        float(asked.get("wait") or WAIT_MAX_S)
+                    # A caller sends its one line, then reads: whatever
+                    # comes next on its side is its end. A wait whose
+                    # caller left is cancelled then, so it is counted no
+                    # more and takes no mention.
+                    waiter = asyncio.ensure_future(
+                        self.next_mention(float(asked.get("wait") or WAIT_MAX_S))
                     )
-                    said = {"mentions": [one] if one else []}
+                    left = asyncio.ensure_future(reader.read(1))
+                    try:
+                        await asyncio.wait(
+                            {waiter, left}, return_when=asyncio.FIRST_COMPLETED
+                        )
+                    finally:
+                        left.cancel()
+                        if not waiter.done():
+                            waiter.cancel()
+                            with contextlib.suppress(
+                                asyncio.CancelledError, AttachRefused
+                            ):
+                                await waiter
+                    if waiter.cancelled():
+                        writer.close()
+                        return
+                    taken = waiter.result()
+                    if left.done() and not left.cancelled():
+                        # Taken as its caller left: kept for the next wait.
+                        if taken is not None:
+                            self.give_back(taken)
+                        writer.close()
+                        return
+                    said = {"mentions": [taken] if taken else []}
             except AttachRefused as refused:
                 said = {"mentions": [], "stopped": str(refused)}
             except ValueError:
                 said = {"mentions": [], "stopped": "A wait is one JSON line."}
-            writer.write((json.dumps(said) + "\n").encode("utf-8"))
-            with contextlib.suppress(ConnectionError):
+            try:
+                writer.write((json.dumps(said) + "\n").encode("utf-8"))
                 await writer.drain()
+            except (ConnectionError, OSError):
+                # Never read by its caller: kept for the next wait.
+                if taken is not None:
+                    self.give_back(taken)
             writer.close()
 
         server = await asyncio.start_unix_server(answer, path=str(where))
