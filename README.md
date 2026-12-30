@@ -74,8 +74,9 @@ holds it:
 | `mentionable` | The agents a poster may name in a session: one bounded read of ai-agents, held 30 s, with the runtime's own agents and the attached coding agents. |
 | `envelope` | A mention quoted for the agent it names: provenance header, fenced, credentials withheld, capped. |
 | `relay` | A mention routed (handed to ai-agents in one call per message, run on the runtime, or told to an attached agent) and its answer posted back. |
-| `a2a` | A mention answered over A2A: `POST /api/v1/agents/{agent_uid}/a2a/` and the agent's card. |
+| `a2a` | A mention sent and answered over A2A: `POST /api/v1/agents/{agent_uid}/a2a/` and the agent's card. Its one credential is a mention token ai-agents signs for that mention (`mention_call`); the poster's sign-in is neither sent nor accepted. |
 | `invites`, `attach`, `attach_tools`, `drive` | A coding agent invited into a session: the invite and its token, the bridge on its sponsor's machine, its MCP tools, and `--drive claude-code\|codex`. |
+| `tokens`, `verifier`, `proofs` | What ai-agents signs for a session (the mention token, the attached token, the revocation notice), verified where it is presented with its published keys, and the proofs of the machine key an attached token is bound to. Needs the `mentions` extra. |
 | `host` | The runtime that holds the sessions. |
 
 This package holds no session. The runtime that does declares itself in the

@@ -34,8 +34,19 @@ from typing import (
 )
 
 from .contract import AgentWorking, AttachedMention, Mentionable, MentionMetadata
+from .tokens import KEYS_PATH, MentionToken
 
-__all__ = ["HOST_GROUP", "Host", "NotHosted", "Turns", "forget", "host", "serve"]
+__all__ = [
+    "HOST_GROUP",
+    "Host",
+    "NoSessionKeys",
+    "NotHosted",
+    "Turns",
+    "forget",
+    "host",
+    "serve",
+    "session_keys_url",
+]
 
 #: The entry point group a runtime declares its `Host` in: a callable that
 #: answers it.
@@ -44,6 +55,11 @@ HOST_GROUP = "agent_teams.mentions.host"
 
 class NotHosted(RuntimeError):
     """No runtime holds the sessions: nothing to route a mention in."""
+
+
+class NoSessionKeys(RuntimeError):
+    """The runtime was not told where ai-agents publishes its session keys:
+    no token ai-agents signs can be read here, so none is taken."""
 
 
 class Turns(Protocol):
@@ -178,16 +194,33 @@ class Host(Protocol):
         """Say the agent as its card names it (``name``, ``description``, ``version``, ``tags``)."""
         ...
 
+    def session_keys_url(self) -> str:
+        """Say where ai-agents publishes its session public keys: its base
+        URL followed by `tokens.KEYS_PATH`; ``""`` when this runtime was not told."""
+        ...
+
+    def runs_agent(self, agent_uid: str) -> bool:
+        """Whether this runtime is the deployment of this agent: a mention
+        token for any other agent is refused here."""
+        ...
+
     def mention_turn(
         self,
         agent_uid: str,
         request: Any,
+        mention: MentionToken,
         said: MentionMetadata,
         text: str,
         context_id: str,
         event_id: str,
     ) -> Awaitable[Any]:
-        """Run the mention's turn as its poster: the turn's AG-UI stream, or the HTTP refusal."""
+        """Run the mention's turn for its poster: the turn's AG-UI stream, or the HTTP refusal.
+
+        ``mention`` is the verified mention token, and the one thing that
+        says who the poster is (``mention.poster``): the session is opened
+        for them from it. ``request`` carries no sign-in of theirs and is
+        never authorized as a person.
+        """
         ...
 
 
@@ -206,6 +239,31 @@ def serve(host: Optional[Host]) -> None:
     _HOST.clear()
     if host is not None:
         _HOST.append(host)
+
+
+def session_keys_url() -> str:
+    """
+    Say where ai-agents publishes its session public keys, as the host knows it.
+
+    Returns
+    -------
+    str
+        The JWKS document's URL.
+
+    Raises
+    ------
+    NoSessionKeys
+        When the host was not told: no mention token is read, so none is taken.
+    NotHosted
+        When no runtime holds the sessions.
+    """
+    url = str(host().session_keys_url() or "").strip()
+    if not url:
+        raise NoSessionKeys(
+            "This runtime was not told where ai-agents publishes its session keys "
+            f"(its URL followed by {KEYS_PATH}): no mention is taken."
+        )
+    return url
 
 
 def forget() -> None:

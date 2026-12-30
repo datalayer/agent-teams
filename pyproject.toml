@@ -73,6 +73,14 @@ a2a = [
 mcp = [
     "mcp[cli]>=2.0",
 ]
+# A team session's tokens and proofs (`agent_teams.mentions.verifier`,
+# `agent_teams.mentions.proofs`): Ed25519 signatures, which the standard
+# library has none of. Imported at the first verification, not with the
+# package; the shapes and constants (`agent_teams.mentions.tokens`) need
+# nothing. agent-runtimes and the Datalayer services already install it.
+mentions = [
+    "cryptography>=42",
+]
 # A team member that is a coding agent (Claude Code, Codex, …) runs behind
 # the Shield over the Agent Client Protocol (`agent_teams.harness`, SHIELD SH-45).
 shield = [
@@ -98,7 +106,7 @@ demo = [
     "agentspecs>=0.0.37",
 ]
 all = [
-    "agent_teams[pydantic-ai,a2a,mcp,datalayer]",
+    "agent_teams[pydantic-ai,a2a,mcp,mentions,datalayer]",
 ]
 test = [
   "pytest>=7.0",
@@ -117,6 +125,10 @@ test = [
   # dependency that installs the same package.
   "fasta2a>=2.0.0,<2.1",
   "anyio",
+  # The session tokens' signature library, and PyJWT to sign tokens in the
+  # tests exactly as ai-agents does (`tests/test_mentions_tokens.py`).
+  "cryptography>=42",
+  "pyjwt[crypto]>=2.10",
   # The A2A project''s own reference implementation (a2a-protocol.org),
   # independent of `fasta2a` — which Datalayer contributes to — used only
   # to drive `tests/test_standard_client_compatibility.py`

@@ -22,6 +22,10 @@ the same way.
 - :mod:`agent_teams.mentions.invites`, :mod:`~agent_teams.mentions.attach`,
   :mod:`~agent_teams.mentions.attach_tools`, :mod:`~agent_teams.mentions.drive`
   — a coding agent invited into a session, on its sponsor's machine;
+- :mod:`agent_teams.mentions.tokens`, :mod:`~agent_teams.mentions.verifier`,
+  :mod:`~agent_teams.mentions.proofs` — what ai-agents signs for a session
+  (the mention token, the attached token, the revocation notice), verified
+  where it is presented, and the proofs of the machine key;
 - :mod:`agent_teams.mentions.host` — the runtime that holds the sessions.
 
 Nothing is imported here: each part is imported where it is used.

@@ -5,7 +5,9 @@
 """A mention sent to an agent over A2A, with the mentions extension.
 
 ai-agents relays a person's mention of an agent in a session S to the
-agent's runtime as that person (`contract.A2A_PATH`):
+agent's runtime (`contract.A2A_PATH`), with a **mention token** it signs
+for that one mention (`tokens.MentionToken`). The poster's own sign-in
+never travels: it is not sent, and it is not accepted.
 
 - ``GET  {api}/agents/{agent_uid}/a2a/.well-known/agent-card.json``: the
   agent's card, whose ``capabilities.extensions`` declares `EXTENSION_URI`
@@ -14,23 +16,41 @@ agent's runtime as that person (`contract.A2A_PATH`):
   ``message/stream``, the extension activated (the ``A2A-Extensions``
   header, or the message's ``extensions``), the mention in the message's
   ``metadata[EXTENSION_URI]`` (`contract.MentionMetadata`), its text the
-  message's text parts, the poster's own bearer token.
+  message's text parts, and ``Authorization: Bearer <mention token>``.
 
-**What runs.** The turn runs as the poster, in a session of its own the
-host opens by its session API's own path (`host.Host.mention_turn`) with
-``runs_on: {kind: session, address: S}``: the agent's level lets the poster
-in or refuses, the account the agent runs as pays, and nothing is relayed
-from that session (`contract.MAX_HOPS`). The message's ``contextId``, the
-session it last answered that poster in from S, is continued; one the
-runtime no longer holds is replaced by a new one. Each (S, message, agent) runs once: a retry
-is answered the original turn, ``metadata[EXTENSION_URI].replayed``.
+**The sender** (ai-agents) builds the call with `mention_call`: it gives a
+signer (its own ``sign_session_token``), who posted, where and what, and
+gets the headers and the body to post. Nothing else is in the headers.
+
+**The receiver** (`answer`) takes the mention token and no other
+credential. It verifies it here, with ai-agents' published keys
+(`verifier.PublishedKeys`, at the URL the host says: no call per mention),
+and refuses in one sentence when: there is no token, or one that does not
+verify (a person's sign-in, an expired token, another signer: 401); it is
+for another agent than the route's, or this runtime is not that agent's
+deployment (403, 404); the message's metadata or its text are not the ones
+the token was signed for (401); it was presented already (409); the runtime
+does not know where the keys are published (503).
+
+**What runs.** The turn is the poster's, as the token names them, in a session
+of its own the host opens from the token's claims
+(`host.Host.mention_turn`) with ``runs_on: {kind: session, address: S}``:
+the agent's level lets the poster in or refuses, the account the agent is
+run as pays, and nothing is relayed from that session
+(`contract.MAX_HOPS`). That session holds no sign-in of the poster: a tool
+that acts in the poster's name is refused there. The message's
+``contextId``, the session it last answered that poster in from S, is
+continued; one the runtime no longer holds is replaced by a new one. Each
+(S, message, agent) runs once: the token's ``jti`` is the turn's id, a
+token presented twice is refused, and a mention signed again for a turn
+that ran is answered the original turn, ``metadata[EXTENSION_URI].replayed``.
 
 **What it answers.** A task: ``contextId`` the agent's session,
 ``status.state`` ``completed`` with the answer as its one text artifact, or
 ``failed`` with the reason as its status message. ``message/stream`` says
 the task ``working`` as soon as the session is open, then the artifact and
 the final status. A refusal before anything runs is a JSON-RPC error in one
-sentence, with the HTTP status the session API refuses with.
+sentence, with the HTTP status it is refused with.
 """
 
 from __future__ import annotations
@@ -40,7 +60,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -53,9 +73,12 @@ from .contract import (
     mention_extension,
     turn_key,
 )
-from .host import host
+from .host import NoSessionKeys, host, session_keys_url
+from .proofs import ReplaySet
+from .tokens import MentionToken, Poster, TokenRefused, agent_audience, text_sha256
+from .verifier import PublishedKeys, verify_async
 
-__all__ = ["answer", "card", "event_id_of"]
+__all__ = ["MentionCall", "Signer", "answer", "card", "event_id_of", "forget", "mention_call"]
 
 #: The methods a mention is sent with.
 SEND = "message/send"
@@ -72,6 +95,206 @@ REFUSED = -32000
 MAX_TEXT = 32000
 
 _ULID = re.compile(r"[0-9A-Za-z]{26}")
+
+
+#: What ai-agents signs a session token with: its own ``sign_session_token``,
+#: called ``sign(typ=, audience=, life_seconds=, claims=, jti=)`` and
+#: answering ``(token, when it ends)``.
+Signer = Callable[..., Tuple[str, int]]
+
+
+@dataclass(frozen=True)
+class MentionCall:
+    """A mention, ready to post to the mentioned agent's runtime at `contract.A2A_PATH`."""
+
+    #: The request's headers: the mention token, the extension, what is accepted.
+    headers: Dict[str, str]
+    #: The JSON-RPC request.
+    body: Dict[str, Any]
+    #: When the token ends, epoch seconds: the call is accepted before it.
+    expires_at: int
+
+
+def _sent(text: str) -> str:
+    """A mention's text as it is sent, read and hashed: without the blanks around it."""
+    return text.strip()
+
+
+def mention_call(
+    sign: Signer,
+    *,
+    agent_uid: str,
+    session: str,
+    message_id: str,
+    text: str,
+    poster: Poster,
+    agent_runs_as: Mapping[str, str],
+    runs_as: str,
+    verified: bool,
+    context_id: str = "",
+    stream: bool = True,
+) -> MentionCall:
+    """
+    Build the A2A call that hands a mention to the agent it names.
+
+    The one credential in it is a mention token `sign` signs for this
+    mention: this agent, this session, this message, this text, sixty
+    seconds. No sign-in of the poster is asked for, and none is sent.
+
+    Parameters
+    ----------
+    sign : Signer
+        ai-agents' ``sign_session_token``.
+    agent_uid : str
+        The agent mentioned: the token's audience is its deployment.
+    session : str
+        The session S it is mentioned in, ``<AGENT_ULID>:<SESSION_ULID>``.
+    message_id : str
+        The message of S that names it.
+    text : str
+        The mention as the agent is to read it (quoted): what the token's
+        hash is of.
+    poster : Poster
+        Who posted it, as ai-agents read them from its own records.
+    agent_runs_as : Mapping
+        The account the mentioned agent is run as, ``{kind, handle}``, as
+        the poster was shown it.
+    runs_as : str
+        The handle of the account S's agent is run as.
+    verified : bool
+        Whether ai-agents checked that the poster writes in S.
+    context_id : str
+        The session the agent last answered this poster in from S, to
+        continue; ``""`` opens one.
+    stream : bool
+        ``message/stream`` (the default) or ``message/send``.
+
+    Returns
+    -------
+    MentionCall
+        The headers and the body to post.
+
+    Raises
+    ------
+    TokenRefused
+        When what is given is not a mention (an id that is no ULID, a
+        message id, a name with a line break).
+    ValueError
+        When the text is empty or too long.
+    """
+    sent = _sent(text)
+    if not sent or len(sent) > MAX_TEXT:
+        raise ValueError(f"A mention is sent as text, of 1 to {MAX_TEXT} characters.")
+    mention = MentionToken(
+        agent_uid=agent_uid.upper(),
+        session=session.upper(),
+        message_id=message_id,
+        text_sha256=text_sha256(sent),
+        poster=poster,
+        runs_as=runs_as,
+        verified=verified,
+    )
+    token, expires_at = sign(
+        typ=MentionToken.TYP,
+        audience=mention.audience,
+        life_seconds=MentionToken.LIFE_S,
+        claims=mention.claims(),
+        jti=mention.jti,
+    )
+    message: Dict[str, Any] = {
+        "role": "user",
+        "messageId": mention.jti,
+        "parts": [{"text": sent, "mediaType": "text/plain"}],
+        "extensions": [EXTENSION_URI],
+        "metadata": {
+            EXTENSION_URI: {
+                "mentioned_in": mention.session,
+                "poster": poster.uid,
+                "message_id": message_id,
+                "runs_as": dict(agent_runs_as),
+            }
+        },
+    }
+    if context_id:
+        message["contextId"] = context_id
+    return MentionCall(
+        headers={
+            "Authorization": f"Bearer {token}",
+            EXTENSIONS_HEADER: EXTENSION_URI,
+            "Accept": "text/event-stream" if stream else "application/json",
+        },
+        body={
+            "jsonrpc": "2.0",
+            "id": message_id,
+            "method": STREAM if stream else SEND,
+            "params": {
+                "message": message,
+                "configuration": {"acceptedOutputModes": ["text/plain"]},
+            },
+        },
+        expires_at=expires_at,
+    )
+
+
+#: ai-agents' published keys, per URL, and the mention tokens presented
+#: lately: one of each per process.
+_KEYS: Dict[str, PublishedKeys] = {}
+_SEEN: List[ReplaySet] = []
+
+
+def forget() -> None:
+    """Forget the keys held and the tokens seen (a test)."""
+    _KEYS.clear()
+    _SEEN.clear()
+
+
+def _keys() -> PublishedKeys:
+    url = session_keys_url()
+    keys = _KEYS.get(url)
+    if keys is None:
+        keys = _KEYS[url] = PublishedKeys(url)
+    return keys
+
+
+def _seen() -> ReplaySet:
+    if not _SEEN:
+        _SEEN.append(ReplaySet())
+    return _SEEN[0]
+
+
+class _Refused(Exception):
+    """A mention refused before anything runs: its sentence and its HTTP status."""
+
+    def __init__(self, status: int, sentence: str) -> None:
+        super().__init__(sentence)
+        self.status = status
+        self.sentence = sentence
+
+
+async def _presented(agent_uid: str, request: Request) -> MentionToken:
+    """The mention token the request presents, verified: for the route's
+    agent, on the runtime that is its deployment."""
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        raise _Refused(
+            401, "A mention is sent with a mention token signed by ai-agents: none was presented."
+        )
+    try:
+        keys = _keys()
+    except NoSessionKeys as unset:
+        raise _Refused(503, str(unset)) from None
+    try:
+        mention = await verify_async(
+            token, MentionToken, keys=keys, audience=agent_audience(agent_uid.upper())
+        )
+    except TokenRefused as refused:
+        if refused.reason == "audience":
+            raise _Refused(403, "The mention token is for another agent.") from None
+        raise _Refused(401, f"The mention token is refused: {refused}") from None
+    if not host().runs_agent(agent_uid):
+        raise _Refused(404, f"No agent {agent_uid.upper()} is on this runtime.")
+    return mention
 
 
 def event_id_of(said: MentionMetadata, agent_uid: str) -> str:
@@ -156,7 +379,9 @@ async def card(agent_uid: str, request: Request) -> Dict[str, Any]:
                     "scheme": "Bearer",
                     "bearerFormat": "JWT",
                     "description": (
-                        "The poster's own Datalayer token: the mention runs as them."
+                        "A mention token signed by ai-agents for this agent, this "
+                        "message and this text (typ mention+jwt). A person's sign-in "
+                        "is refused."
                     ),
                 }
             }
@@ -357,6 +582,10 @@ async def answer(agent_uid: str, request: Request) -> Any:
             400,
         )
     request_id = envelope.get("id")
+    try:
+        mention = await _presented(agent_uid, request)
+    except _Refused as refused:
+        return _error(request_id, REFUSED, refused.sentence, refused.status)
     method = envelope["method"]
     if method not in (SEND, STREAM):
         return _error(
@@ -405,11 +634,39 @@ async def answer(agent_uid: str, request: Request) -> Any:
             INVALID_PARAMS,
             f"contextId {context_id!r} is no session of this agent.",
         )
+    event_id = event_id_of(said, agent_uid)
+    if (
+        said.mentioned_in != mention.session
+        or said.message_id != mention.message_id
+        or said.poster != mention.poster.uid
+        or event_id != mention.jti
+    ):
+        return _error(
+            request_id,
+            REFUSED,
+            "The mention token was signed for another mention than the message says.",
+            401,
+        )
+    if not mention.says(text):
+        return _error(
+            request_id, REFUSED, "The mention token was signed for another text.", 401
+        )
+    seen = _seen()
+    try:
+        replayed = seen.seen(mention.jti)
+    except TokenRefused as busy:
+        return _error(request_id, REFUSED, str(busy), 429)
+    if replayed:
+        return _error(
+            request_id, REFUSED, "This mention token was presented already: a mention runs once.", 409
+        )
     try:
         streamed = await host().mention_turn(
-            agent_uid, request, said, text, context_id, event_id_of(said, agent_uid)
+            agent_uid, request, mention, said, text, context_id, event_id
         )
     except HTTPException as refused:
+        # Nothing ran: the mention may be sent again.
+        seen.forget(mention.jti)
         return _error(request_id, REFUSED, str(refused.detail), refused.status_code)
     if method == STREAM:
         return StreamingResponse(

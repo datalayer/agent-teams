@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -65,6 +66,10 @@ class StandInHost:
         self.delivered: list[dict[str, Any]] = []
         self.ran_here: list[str] = []
         self.takes_attached = True
+        self.keys_url = "https://ai-agents.test/api/ai-agents/v1/keys"
+        self.agents: set[str] = set()
+        self.mentioned: list[dict[str, Any]] = []
+        self.refuses: Any = None
         self._ids = itertools.count(1)
 
     def redact(self, text: str) -> str:
@@ -111,6 +116,49 @@ class StandInHost:
         if self.takes_attached:
             self.delivered.append(dict(mention))
         return self.takes_attached
+
+
+    def session_keys_url(self) -> str:
+        return self.keys_url
+
+    def runs_agent(self, agent_uid: str) -> bool:
+        return agent_uid.upper() in self.agents
+
+    def card_app(self, agent_uid: str) -> Any:
+        return SimpleNamespace(name="Researcher", description="", version="1.0.0", tags=[])
+
+    async def mention_turn(
+        self, agent_uid: str, request: Any, mention: Any, said: Any, text: str, context_id: str, event_id: str
+    ) -> Any:
+        """One turn per event id, answered as an AG-UI stream; `refuses` is raised instead."""
+        if self.refuses is not None:
+            raise self.refuses
+        key = self.turns.key_of(mention.poster, "mention", event_id)
+        _, known = self.turns.claim(key)
+        if not known:
+            self.mentioned.append(
+                {
+                    "agent_uid": agent_uid,
+                    "poster": mention.poster,
+                    "said": said,
+                    "text": text,
+                    "context_id": context_id,
+                    "event_id": event_id,
+                    "authorization": request.headers.get("authorization"),
+                }
+            )
+        events: list[dict[str, Any]] = [
+            {"type": "CUSTOM", "name": "agent.session", "value": {"address": f"{agent_uid}:01JSSSSSSSSSSSSSSSSSSSSSSS"}},
+            {"type": "CUSTOM", "name": self.turn_event, "value": {"turn": "turn-1", "replayed": known}},
+        ]
+        if not known:
+            events.append({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "Found it."})
+
+        async def body() -> Any:
+            for event in events:
+                yield "data: " + json.dumps(event) + "\n\n"
+
+        return SimpleNamespace(body_iterator=body())
 
 
 class StandInSession:

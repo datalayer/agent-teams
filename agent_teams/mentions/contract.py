@@ -30,11 +30,12 @@ The identifiers said on the wire (`EXTENSION_URI`, `MENTION_OP`,
 `TURN_KEY`, `LATE_KEY`) are said here once: ai-agents, the web page and
 every bridge say the same.
 
-**Over A2A.** ai-agents hands a mention to the agent it names over A2A, as
+**Over A2A.** ai-agents hands a mention to the agent it names over A2A, for
 its poster (`agent_teams.mentions.a2a`): ``message/send`` or
-``message/stream`` at `A2A_PATH` on the agent's runtime, with the poster's
-own bearer token, the extension activated in the `EXTENSIONS_HEADER`
-header (and the message's ``extensions``), and the mention said in the
+``message/stream`` at `A2A_PATH` on the agent's runtime, with a mention
+token ai-agents signs for that one mention (`agent_teams.mentions.tokens`:
+never the poster's own sign-in), the extension activated in the
+`EXTENSIONS_HEADER` header (and the message's ``extensions``), and the mention said in the
 message's ``metadata`` under `EXTENSION_URI` (`MentionMetadata`). The
 message's ``contextId``, when given, is the session the agent last answered
 that poster in, from the same session S: the turn continues it. The answer
@@ -413,7 +414,7 @@ class MentionMetadata(BaseModel):
     mentioned_in : str
         The session S it was posted in, ``<AGENT_ULID>:<SESSION_ULID>``.
     poster : str
-        The uid of the person who posted it: the bearer of the request.
+        The uid of the person who posted it: the mention token's ``sub``.
     message_id : str
         The id of their message in S (`MESSAGE_ID`).
     runs_as : RunsAs
