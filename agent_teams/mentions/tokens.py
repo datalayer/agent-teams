@@ -65,6 +65,7 @@ __all__ = [
     "SCOPE_POST",
     "SCOPE_READ",
     "SESSION_AUDIENCE",
+    "TURN_KEY",
     "AttachedToken",
     "MentionToken",
     "Poster",
@@ -112,6 +113,9 @@ LEEWAY_S = 30.0
 MAX_LEEWAY_S = 60.0
 #: The longest ``jti``.
 MAX_JTI_CHARS = 512
+
+#: What a mention's turn id starts with, as the contract says it (``TURN_KEY``).
+TURN_KEY = "team"
 
 #: The audiences: a mention token is for one agent, the two others for one session.
 AGENT_AUDIENCE = "urn:datalayer:agent:"
@@ -213,9 +217,10 @@ def text_sha256(text: str) -> str:
 
 
 def mention_key(session: str, message_id: str, agent_uid: str) -> str:
-    """The ``jti`` of a mention token, one per (session, message, agent):
-    ``<session>:<message id>:<agent uid>``. Presented twice, it is a replay."""
-    return f"{session}:{message_id}:{agent_uid}"
+    """The ``jti`` of a mention token, one per (session, message, agent): the
+    id of the mention's turn, ``team:<session>:<message id>:<agent uid>``
+    (the contract's ``turn_key``). Presented twice, it is a replay."""
+    return f"{TURN_KEY}:{session}:{message_id}:{agent_uid}"
 
 
 def _aud(claims: Mapping[str, Any], prefix: str) -> str:
@@ -287,7 +292,7 @@ class MentionToken:
     ``mention``           ``{session, message_id, agent_uid, text_sha256}``
     ``runs_as``           the handle of the account the session's agent is run as
     ``verified``          whether ai-agents checked that the poster writes in the session
-    ``jti``               ``<session>:<message_id>:<agent_uid>`` (`mention_key`)
+    ``jti``               the turn's id, ``team:<session>:<message_id>:<agent_uid>``
     ====================  ====================================================
     """
 

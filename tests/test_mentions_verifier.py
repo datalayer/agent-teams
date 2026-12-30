@@ -85,7 +85,7 @@ def test_tokens_signed_as_ai_agents_signs_them_are_read(
     read = verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
     assert (read.poster.uid, read.agent_uid, read.session) == ("user-1", MENTIONED, SESSION)
     assert read.says(TEXT) and read.expires_at - read.issued_at == 60
-    assert read.jti == f"{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
+    assert read.jti == f"team:{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
 
     joined = verify(
         signer.sign(attached()), AttachedToken, keys=keys, audience=session_audience(SESSION)

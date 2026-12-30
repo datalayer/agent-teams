@@ -108,8 +108,10 @@ def test_a_mention_token_says_one_agent_one_message_one_text() -> None:
     assert (
         token.jti
         == mention_key(SESSION, "0f3c9a0f3c9a", MENTIONED)
-        == f"{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
+        == f"team:{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
     )
+    # The turn's id, as the contract says it: what the runtime runs once.
+    assert token.jti == contract.turn_key(SESSION, "0f3c9a0f3c9a", MENTIONED)
     assert token.claims() == {
         "sub": "user-1",
         "poster": {"uid": "user-1", "name": "Ada", "handle": "ada"},

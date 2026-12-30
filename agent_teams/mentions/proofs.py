@@ -408,3 +408,8 @@ class ReplaySet:
                 raise TokenRefused("busy", "Too many proofs at once: try again in a moment.")
             seen[key] = now
             return False
+
+    def forget(self, key: str) -> None:
+        """Forget `key`: what it stood for did not happen, and may be asked again."""
+        with self._lock:
+            self._seen.pop(key, None)

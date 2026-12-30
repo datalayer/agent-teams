@@ -43,7 +43,7 @@ It is never the poster's own sign-in.
 | `mention` | `{session, message_id, agent_uid, text_sha256}` |
 | `runs_as` | The handle of the account the session's agent is run as |
 | `verified` | Whether ai-agents checked that the poster writes in the session |
-| `jti` | `<session>:<message_id>:<agent_uid>`: presented twice, it is a replay |
+| `jti` | The id of the mention's turn, `team:<session>:<message_id>:<agent_uid>`: presented twice, it is a replay |
 
 **`AttachedToken`** — what a coding agent (Claude Code, Codex, Copilot)
 attached to a session presents. It is bound to a key made on its sponsor's
@@ -105,6 +105,59 @@ not the ring's costs no read. With no key at all, every token is refused.
 millisecond, and a thousand of them make one key read. `verify_async` runs the
 check in line and the rare key read in a thread, so the event loop never waits
 on the network.
+
+## A mention over A2A
+
+A mention is handed to the runtime of the agent it names over A2A
+(`POST /api/v1/agents/{agent_uid}/a2a/`, `agent_teams.mentions.a2a`). The one
+credential of that call is the mention token, in
+`Authorization: Bearer <mention token>`. The poster's own sign-in is not sent
+to that runtime, and that route does not accept one.
+
+**Sending** (ai-agents). `mention_call` builds the headers and the body from
+the mention and a signer, ai-agents' own `sign_session_token`:
+
+```python
+from agent_teams.mentions.a2a import mention_call
+from agent_teams.mentions.tokens import Poster
+
+call = mention_call(
+    sign_session_token,
+    agent_uid=agent_uid,                 # the agent mentioned
+    session=address,                     # <AGENT_ULID>:<SESSION_ULID>
+    message_id=message_id,
+    text=quoted,                         # what the agent reads: the token's hash is of it
+    poster=Poster(uid=uid, name=name, handle=handle),
+    agent_runs_as={"kind": "organization", "handle": "lab"},
+    runs_as="ada",                       # the account the session's agent is run as
+    verified=True,
+    context_id=previous_session_uid,     # "" to open one
+)
+await client.post(url, json=call.body, headers=call.headers)
+```
+
+**Receiving** (the runtime). `answer` verifies the token with ai-agents'
+published keys, then checks that it is for the route's agent, that this
+runtime is that agent's deployment, that the message's metadata and text are
+the ones it was signed for, and that it was not presented before. The session
+is opened for the poster the token names. A refusal is one sentence:
+
+| Refused | Status |
+| --- | --- |
+| No token, a person's sign-in, a token that does not verify or has expired | 401 |
+| The message's metadata or text are not the ones the token was signed for | 401 |
+| A token for another agent | 403 |
+| An agent this runtime is not the deployment of | 404 |
+| A token presented already | 409 |
+| The runtime was not told where ai-agents publishes its keys | 503 |
+
+A session a mention opened holds no sign-in of the poster: a tool that acts
+in the poster's name is refused there, and the agent works with what the
+account it is run as gives it.
+
+A runtime that hosts the mentions says two things more in its `Host`
+(`agent_teams.mentions.host`): `session_keys_url()`, ai-agents' URL followed
+by `/api/ai-agents/v1/keys`, and `runs_agent(agent_uid)`.
 
 ## Proof of possession
 
