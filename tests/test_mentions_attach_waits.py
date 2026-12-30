@@ -139,7 +139,7 @@ def test_the_frame_is_one_small_line_and_what_is_not_one_is_refused() -> None:
 
 def test_a_bridge_up_with_nobody_waiting_says_no_wait(sockets: Sockets) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
         await _settled()
         assert sockets.sent == [[]]
@@ -150,7 +150,7 @@ def test_a_bridge_up_with_nobody_waiting_says_no_wait(sockets: Sockets) -> None:
 
 def test_each_wait_is_said_as_it_opens_and_as_it_closes(sockets: Sockets) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
         await _settled()
         first = asyncio.ensure_future(bridge.next_mention(None))
@@ -174,7 +174,7 @@ def test_each_wait_is_said_as_it_opens_and_as_it_closes(sockets: Sockets) -> Non
 
 def test_a_wait_answered_at_once_says_nothing(sockets: Sockets) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
         await sockets.ops.put(_mention("m1"))
         await _settled()
@@ -190,7 +190,7 @@ def test_a_wait_answered_at_once_says_nothing(sockets: Sockets) -> None:
 
 def test_a_socket_connected_again_is_told_the_waits_open_then(sockets: Sockets) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
         await _settled()
         wait = asyncio.ensure_future(bridge.next_mention(None))
@@ -217,7 +217,7 @@ def test_a_local_wait_whose_caller_left_is_closed_at_once_and_takes_no_mention(
     sockets: Sockets, tmp_path: Any
 ) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         listening = asyncio.ensure_future(bridge._listen())
         path = tmp_path / "waits.sock"
         server = await bridge.serve_waits(path)
@@ -256,7 +256,7 @@ def test_a_mention_taken_for_a_caller_that_left_is_kept_for_the_next_wait(
     sockets: Sockets,
 ) -> None:
     async def run() -> None:
-        bridge = Bridge("http://rt", _grant(), renew=None)  # type: ignore[arg-type]
+        bridge = Bridge("http://rt", _grant(), renew=None, key=None)  # type: ignore[arg-type]
         bridge.heard(_mention("m1")[MENTION_OP])
         bridge.heard(_mention("m2")[MENTION_OP])
         taken = await bridge.next_mention(0)

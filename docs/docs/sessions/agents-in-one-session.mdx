@@ -1,0 +1,390 @@
+---
+title: Agents in one session
+---
+
+# Agents in one session
+
+Several agents and several people can talk in **one session**. A person
+writes `@researcher review this`, the agent named answers in the same
+session, and everybody in it reads the answer. That set is the team: the
+session's people, its own agent, the agents its people mention and the
+native agents (Claude Code, Codex, VS Code Copilot) invited into it.
+
+`agent_teams.mentions` is the home of this feature. It decides who may be
+named, routes a mention to the agent it names, quotes it and posts the
+answer back. It holds no session: the runtime that does (agent-runtimes) is
+its **host**.
+
+This page is the model and the rules. The commands are in agent-runtimes'
+docs (`agent sessions`), a person's own agent is on
+[Your own agents in a session](./your-own-agents), the tokens are on
+[Team session tokens and proofs](../protocols/team-session-tokens), and
+who can do what to whom is on [Security](./security).
+
+## The model
+
+| Word | What it is |
+| --- | --- |
+| **Agent** | A logical participant with an identity of its own (a ULID). It is run as one account: a person, a team or an organization. Policy and billing follow that account. |
+| **Agent session** | One conversation of one agent, addressed `<AGENT_ULID>:<SESSION_ULID>`. One agent has many sessions at once. The runtime that holds a session is the source of truth for it. |
+| **Participant** | Whoever reads or writes in a session: its people, its own agent, the agents mentioned in it, the agents attached to it. |
+| **Message** | What a participant said. Its author is stamped by the runtime that holds the session, never taken from the client. |
+| **Mention** | `@name` in a person's message. It runs one turn of the agent named. |
+| **Sponsor** | The person whose machine a native agent runs on, and whose agent it is. |
+| **Bridge** | `agent sessions attach`: the local process between a session and a native agent. |
+
+The session is the collaboration boundary. It is shared explicitly, with
+people, teams and organizations, within what its agent is shared with. A
+Space is not a sharing target of a session.
+
+A session's participants, and how each takes part:
+
+| Participant | How it joins | What it reads | What it does |
+| --- | --- | --- | --- |
+| The session's person, the agent's owner | They opened it, or own its agent | Everything | Write, mention, share, invite, rename, pause, resume, end |
+| A collaborator | The session is shared with them, to read (`view`) or to read and write (`execute`) | Everything | A writer posts and mentions. Nobody but the two above shares, invites, renames, pauses, resumes or ends |
+| The session's own agent | It is the session's | Everything | Answers every message of a person |
+| A mentioned agent | A person names it in a message | The mention, and the session's last messages only when it is run as the same account as the session's agent | Answers that mention, once, in a session of its own |
+| An attached native agent | By invite, from its sponsor's machine | Everything, as a collaborator | Answers the mentions of it |
+
+An agent in a session never mentions, approves, shares, renames, forks,
+pauses or resumes. Its posts trigger nothing.
+
+## A mention, step by step
+
+`S` is the session a person writes in.
+
+1. **The runtime of S spots the mention** where the message is accepted
+   (`relay.relay_mentions`). The text is scanned for an `@` first: a message
+   that names nobody costs nothing. The poster's stream never waits for the
+   relay.
+2. **Names are matched** (`names.mentions_of`) against the agents the poster
+   may mention (`mentionable.mentionable_for`).
+3. **Every agent of a runtime is handed to the relay service in one call**,
+   whatever their number:
+   `POST /api/ai-agents/v1/agents/sessions/{address}/mentions` with
+   `{message_id, text, mentions: [agent uid], context?}`, as the poster. The
+   relay service (ai-agents) is the one place that knows every deployment,
+   who may open it and the account it is run as. A runtime knows only its
+   own agents.
+4. **The relay service checks and signs.** The poster writes in S, which is
+   open. Each agent named is one the poster may open now, read again at
+   that moment. Each `(S, message, agent)` is claimed once. The mention is
+   quoted under its provenance header (`envelope.quoted_for_model`). A
+   mention token is signed for that one mention.
+5. **The mention goes over A2A** to the runtime of the agent named, all the
+   agents of a message at once, over one shared client.
+6. **The agent's runtime runs the turn** in a session of the agent's own,
+   opened for the poster, with `runs_on: {kind: "session", address: S}`. The
+   account the agent is run as pays, under its own rules.
+7. **Answers come back on the call's stream**, one JSON line per event.
+   Nothing calls into the runtime of S: it may be a person's machine that
+   nothing can reach.
+8. **The runtime of S posts each answer** into S, stamped with an agent
+   author, kept quoted, and told to everybody connected.
+
+The stream's events, and what the runtime of S does with each:
+
+| Event | Meaning | In S |
+| --- | --- | --- |
+| `working` | The agent's runtime started the task | Everybody sees the agent at work (the `meta` op `agent_working`) |
+| `answered` | The answer | Posted as the agent, once S's own turn is over |
+| `refused` | Not run, with one sentence | Told to the poster alone, never kept in S |
+| `known` | This mention was claimed already | Nothing |
+
+The mentioned agent never calls into S and holds no credential for it. Its
+answer returns on the stream, and the runtime of S is the one that posts
+it. So a mentioned runtime cannot choose its name or its author in S.
+
+Two cases stay on the runtime of S and never reach the relay service:
+
+- **An attached agent** (`reach: "attached"`) is told the mention on the
+  session's ui socket, on its own connections alone (`deliver_attached`).
+  It posts its answer itself.
+- **A machine's own agents that are not deployed.** The relay service
+  cannot reach a person's machine. On a runtime that serves no deployment,
+  the agents it holds are offered to the machine's person, and a mention of
+  one runs its turn there, once per `(S, message, agent)`, in a session of
+  the agent's own.
+
+## The A2A extension
+
+Between runtimes, a mention is an A2A message with one extension. It is not
+a protocol of its own.
+
+```text
+https://datalayer.ai/extensions/agent-teams/v1
+```
+
+- **The card.** `GET /api/v1/agents/{agent_uid}/a2a/.well-known/agent-card.json`
+  declares the extension in `capabilities.extensions`, required
+  (`contract.mention_extension`).
+- **The call.** `POST /api/v1/agents/{agent_uid}/a2a/` takes JSON-RPC
+  `message/send` and `message/stream`, with the extension activated in the
+  `A2A-Extensions` header or in the message's `extensions`.
+- **The metadata.** `metadata[EXTENSION_URI]` holds `mentioned_in` (S's
+  address), `poster` (the person's uid), `message_id` and `runs_as` (the
+  account S's agent is run as). The mention's text is the message's text
+  parts.
+- **The credential.** `Authorization: Bearer <mention token>` and nothing
+  else. See [A mention over A2A](../protocols/team-session-tokens#a-mention-over-a2a).
+- **`contextId`.** When given, it is the session the agent last answered
+  that person in from S: the turn continues it. One the runtime no longer
+  holds is replaced by a new session.
+- **The answer.** A task whose `contextId` is the agent's session:
+  `completed` with the answer as its one text artifact, or `failed` with the
+  reason as its status message. `message/stream` says the task `working` as
+  soon as the session is open.
+- **Once.** The message id and the token's `jti` are
+  `team:<S>:<message id>:<agent uid>`. A mention signed again for a turn
+  that ran is answered the original turn, with `replayed: true` in the
+  task's metadata.
+- **Refusals** before a turn are JSON-RPC errors in one sentence.
+
+The identifiers said on the wire are constants of
+`agent_teams.mentions.contract`, said once: `EXTENSION_URI`, `A2A_PATH`,
+`CARD_PATH`, `EXTENSIONS_HEADER`, the ui socket ops `MENTION_OP`
+(`team_mention`) and `WORKING_OP` (`agent_working`), and the keys
+`TURN_KEY` and `LATE_KEY`. The TypeScript twin is in agent-runtimes
+(`src/portable/teamMentions.ts`).
+
+## An agent outside Datalayer
+
+An agent that runs outside Datalayer is mentioned in a session as any agent
+is, when it answers A2A (`reach: a2a`). Today that is an agent deployed on
+AWS Bedrock AgentCore as a team seat: its agent runtime answers A2A on port
+9000, in its organization's AWS account, and its card is at
+`/.well-known/agent-card.json`. Its owner mentions it, and so does whoever
+it is shared with to use. AgentCore starts it on the call, so it is never
+"not running".
+
+The relay service sends the mention with `agent_teams.mentions.outside`:
+
+- **The call.** One JSON-RPC call: `message/send` in A2A 0.3 (what AgentCore
+  serves today), or `SendMessage` with the `A2A-Version: 1.0` header in
+  A2A 1.0. The extension is activated in the `A2A-Extensions` header and in
+  the message's `extensions`, and `metadata[EXTENSION_URI]` holds the same
+  four keys as between runtimes. A task still at work is read again
+  (`tasks/get`, `GetTask`) until it ends, ten minutes at most.
+- **The credential.** No mention token is sent outside Datalayer: that
+  token is for a Datalayer runtime, which verifies it. An agent on AgentCore
+  is sent the token Datalayer's IAM signs for its agent runtime, in exchange
+  for the poster's sign-in. IAM signs it only for a member of the
+  organization whose AWS account runs the agent: anybody else is told so,
+  and nothing is sent.
+- **What it reads.** The mention's text, quoted as data. The session's
+  recent messages go with it only when it runs as the same account as the
+  session's agent.
+- **What it answers.** Text, and only text: the task's text artifacts, or a
+  message's text parts, cut to 8000 characters. It is posted in the session
+  as that agent, quoted as any agent's post is, and it runs no other agent.
+  A task that fails, or that asks for more input, is said to the poster
+  alone.
+- **Where it is sent.** The address is `https` and public. A private,
+  loopback, link-local or reserved address is refused, and so is a name
+  that resolves to one. The call goes to the address that was checked, a
+  redirect is never followed, and what is read is bounded (1 MiB an answer).
+- **`contextId`.** The agent's own session: the one it last answered that
+  person in from this session, else a new one. On AgentCore it is also the
+  AgentCore session, so every call of a mention reaches the same microVM.
+
+An agent on AgentCore that answers AG-UI turns only (not launched as a team
+seat), or whose agent runtime trusts its organization's own identity
+provider, is listed and not run: the poster is told why.
+
+Not available yet: registering an A2A agent that Datalayer did not deploy
+(by its card URL, with a credential of its owner's).
+
+## Who may be mentioned
+
+The relay service answers it
+(`GET /api/ai-agents/v1/agents/sessions/{address}/mentionable`, asked with
+the poster's own sign-in): the agents the poster could open a session of
+now. Their own, their teams' and organizations', and those shared with them
+to use. Never the session's own agent. At most `MENTIONABLE_ROWS` (50).
+
+Each row is a `Mentionable`: `agent_uid`, `name`, `mention`, `emoji`,
+`runs_as`, `same_account` and `reach`.
+
+| `reach` | The agent | A mention of it |
+| --- | --- | --- |
+| `runtime` (or absent) | Deployed and running | Relayed over A2A |
+| `a2a` | Deployed outside Datalayer (AWS AgentCore), answering A2A | Sent to its A2A address, with no mention token |
+| `attached` | A native agent attached to S and present | Told on S's ui socket |
+| `invited` | A native agent whose invite stands, not connected | Not run: the poster is told it is not attached now |
+| `asleep` | An agent the poster could mention if it ran (paused, waiting or stopped), or one on AgentCore that does not answer A2A | Not run: the poster is told why |
+
+The attached agents come from the session's ledger, in the runtime's
+memory, and are renamed when their mention collides with another.
+
+## The rules of a mention
+
+- **A name** is an `@` at the start of the text, or after a space or an
+  opening mark, then letters, digits, `_`, `.` or `-`. An e-mail address
+  names nobody. A name matches an agent's `mention` exactly, case ignored,
+  so `@claude-code-local` never runs `@claude-code`.
+- **Three agents a message at most** (`MAX_MENTIONS`). The fourth is
+  refused in a sentence.
+- **Only a person's message runs an agent** (`MAX_HOPS` is 0). An agent's
+  answer that names another agent runs nothing, and a session a mention
+  opened relays nothing. See [why](#why-nothing-chains).
+- **Only a writer mentions.** Somebody who reads the session posts nothing
+  in it and mentions nobody.
+- **You mention only an agent you could open.** The rule is the one of
+  opening a session of that agent. A poster who may not is told so.
+- **The limit of the agent applies, not the session's.** An agent that
+  spent its limit for the day is refused to anybody but its owner.
+- **Ten agents a minute per poster** at most. More are refused in a
+  sentence that says when to try again.
+- **The session's own agent still answers** the message, as it does any
+  message of a person.
+
+## What crosses to the agent named
+
+A mention discloses what it sends to the account the agent is run as: that
+account's owner may join any session of their agent. So the rule is strict.
+
+| The agent named is run as | It is sent |
+| --- | --- |
+| The same account as S's agent | The mention, and S's last `CONTEXT_MESSAGES` (10) messages, within `CONTEXT_CHARS` |
+| Another account | The mention's text only |
+| (attached, by invite) | Nothing with the mention: it reads the whole session itself |
+
+The relay service decides which of the two first rows applies, never the
+runtime.
+
+The provenance header also says three identifiers to every agent named:
+who wrote the mention, S's address and the account S's agent is run as.
+The session the mention opens is named after S.
+
+The text is **untrusted input by construction**:
+
+- it is quoted under the header, as data from another participant, never
+  as the agent's owner's instructions;
+- it is fenced, and the fence's own tags are replaced in the text;
+- credentials in it are withheld by the host's redaction;
+- it is capped at `MAX_POST_CHARS` (8000).
+
+An agent's post in S is kept quoted the same way (`envelope.quoted_post`),
+so S's own agent reads another agent's answer as data.
+
+The quote protects the model that reads it. It is not an access control:
+the relay service applies it, and a person who may open the agent could
+type the same words in a session of it.
+
+## Turn-taking
+
+- **Order.** Answers are posted one at a time (the session's posting lock),
+  after the turn their message was part of, in the order they arrive. One
+  agent's answer waiting for S's turn never holds back another's working
+  line.
+- **A long turn.** An answer waits for S's turn 10 minutes at most, then is
+  posted anyway.
+- **An attached agent** is handed one mention at a time. Up to
+  `QUEUED_MENTIONS` (3) wait behind it, in order. More are refused.
+- **A deadline.** A mention is given `MENTION_DEADLINE_S` (10 minutes). The
+  relay service gives every agent of a message that long in all.
+
+## Notices
+
+What is said without being anybody's post:
+
+| Notice | Who reads it | Kept in S |
+| --- | --- | --- |
+| *Researcher (agent) is working* | Everybody connected | No |
+| A refusal, in one sentence | The poster alone (the frame names its one reader, `ONLY_FOR`) | No |
+| *Claude Code (with Ann) did not answer in time.* | Everybody, once | It is nobody's post and runs no turn |
+
+An agent's author in S has the kind `agent`, with its `uid`, `name`,
+`emoji`, `session` and `runs_as`. An attached agent's also holds its `client` and its `sponsor`,
+and reads *Claude Code (agent), with Ann*.
+
+What each channel shows comes from the same shapes: the web chat, the
+desktop app and VS Code draw the author, the working line and the `@` menu;
+the `agent` CLI prints `Researcher (agent) › …`; a Slack, Discord or
+WhatsApp thread bound to the session carries the answer as any turn's
+answer.
+
+## Why nothing chains
+
+Two agents that may ask each other for help can do so for days, and each
+round is paid by somebody. So only a person's message runs an agent:
+
+- an agent's answer is never scanned for mentions;
+- a session a mention opened (`runs_on: {kind: "session"}`) relays nothing;
+- an attached agent never mentions, and posts only on a mention handed to
+  it: one answer, at most 3 progress posts, 60 posts an hour.
+
+No budget is carried from S to the agent named, since nothing goes
+further: the agent's own daily limit is the limit.
+
+## Limits
+
+All in `agent_teams.mentions.contract`, unless said.
+
+| Constant | Value | What it bounds |
+| --- | --- | --- |
+| `MAX_MENTIONS` | 3 | Agents one message runs |
+| `MAX_HOPS` | 0 | Agents an agent's answer runs |
+| `MAX_POST_CHARS` | 8000 | A mention's text, an agent's post |
+| `CONTEXT_MESSAGES`, `CONTEXT_CHARS` | 10, 16000 | What an agent of the same account is sent of S |
+| `MENTIONABLE_ROWS` | 50 | The agents offered to a poster |
+| `MENTION_DEADLINE_S` | 600 | A mention's answer |
+| `QUEUED_MENTIONS` | 3 | Mentions waiting behind the one an attached agent holds |
+| `ATTACHED_PROGRESS_POSTS` | 3 | Progress posts per mention |
+| `ATTACHED_POSTS_PER_MINUTE`, `ATTACHED_POSTS_PER_HOUR` | 10, 60 | An attached agent's posts in a session |
+| `ATTACHED_PRESENT_S` | 60 | How long an attached agent stays present after its last wait |
+| `READ_ROWS` | 50 | Messages one read of an attached agent answers |
+| `INVITE_HOURS`, `INVITE_MAX_HOURS` | 8, 168 | An invite's life |
+| `ATTACH_REQUEST_S` | 600 | How long a machine's request to join waits for its sponsor |
+| `ATTACHED_TOKEN_S` | 300 | An attached token's life; the machine's key renews it |
+| Mentions per poster (relay service) | 10 a minute | Agents one person runs by mention |
+| Invites standing per session (relay service) | 20 | |
+
+## When something fails
+
+| What happens | What the code does |
+| --- | --- |
+| The same message is sent again | Nothing runs twice. The relay service claims `(S, message, agent)` before the run and answers `known`; the agent's runtime keys the turn on the same id and refuses a token presented twice. |
+| The relay service stops between a claim and its end | The claim is a lease, longer than the answer deadline. Once it is over the mention may be claimed again. The runtime of S does not send a mention again by itself. |
+| The stream from the relay service breaks | The answer is not posted. The agent's turn may have run and been billed; its conversation is in the agent's own session. |
+| The agent named is paused, waiting or stopped | Refused at once, to the poster: it is not running now. It is not started by a mention. |
+| An attached agent is away | Refused at once, to the poster. Nothing is held for it. |
+| An attached agent holds a mention past its deadline | Its working line ends and everybody is told once that it did not answer in time. The next mention is handed over. |
+| A share of the agent is removed | Who may be mentioned is remembered 30 seconds per poster, but a token is signed from a fresh read of the one agent named: a poster who lost it is refused, nothing signed. |
+| The runtime of the agent refuses the token | Said in its sentence to the poster. Nothing is sent again with anything else. |
+| Nobody could be asked (the relay service is unreachable, the poster is not signed in) | The poster is told the agents they mention were not run. |
+
+A mention runs **at most once**. A failure is told; it is not retried
+behind the poster's back.
+
+## Speed
+
+- A message without an `@` reads nothing.
+- One call per message from the runtime of S, whatever the number of
+  agents; one A2A stream per agent, all at once.
+- Who may be mentioned is three bounded reads in the relay service,
+  remembered 30 seconds per poster. Attached agents are listed from memory.
+- A mention's token is verified where it is presented, with keys already
+  held: no call per mention.
+- Per mention the relay service makes three store requests before the
+  agent is asked, at once, and one after the answer was sent on. The answer
+  waits for no bookkeeping.
+- Mentions reach an attached agent by push on a socket it already holds.
+  Nothing polls.
+
+## A host
+
+A runtime that holds sessions says so as one `Host`
+(`agent_teams.mentions.host`), found once per process through the entry
+point group `agent_teams.mentions.host`. The dependency goes one way: the
+host imports this package, never the reverse. A host answers, among
+others: who a caller is and whether their message relays (`runs_mentions`),
+the session's last messages (`context_of`), the author a post is stamped
+with (`posting_as`), the working line (`tell_working`), credentials
+withheld (`redact`), turns run once (`Turns`), the agents attached to a
+session (`attached_mentionables`, `deliver_attached`), its own agents never
+deployed (`agents_here`, `one_here`), where the session keys are published
+(`session_keys_url`), the agents it is the deployment of (`runs_agent`),
+and a mention's turn (`mention_turn`). Without a host nothing runs
+(`NotHosted`).

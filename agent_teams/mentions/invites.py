@@ -2,31 +2,34 @@
 #
 # BSD 3-Clause License
 
-"""Invites into a session and attached agents, as ai-agents keeps them.
+"""Invites into a session, the machine key that joins it, and attached agents.
 
-A person's own agent (Claude Code, Codex, Copilot) joins a session
-by invite: whoever may share the session invites a sponsor (themselves, or
-a collaborator who writes in it), ai-agents answers a one-time code, and the
-sponsor redeems it with their own credential for a short-lived attached
-token (`mentions.attach`). Every call here is one request to ai-agents
-(``/api/ai-agents/v1/agents/…``), signed with the person's own token:
+A person's own agent (a native agent: Claude Code, Codex, VS Code Copilot)
+joins a session with three things, and no code carried by hand:
 
-- `invite`, `invites`, `revoke`: a session's invites;
-- `redeem`, `renew`: the sponsor's attached token, `Grant`;
-- `attached_agents`, `set_attached`, `remove_attached`: the sponsor's
-  attached agents.
+1. **a key pair made on its machine** (`machine_key`, `key_path`): one per
+   client, kept in a ``0600`` file of a ``0700`` folder, its private half
+   never sent, printed or logged;
+2. **its sponsor's approval**: the bridge asks to join with the key
+   (`ask_to_join`, signed by it, nobody's sign-in), which grants nothing;
+   the sponsor, signed in, reads what is asked (`asked`) and approves it
+   (`approve`) by the short approval code the request answered;
+3. **a five-minute token bound to that key** (`token`, `Grant`), asked and
+   renewed with the key alone: the sponsor's sign-in is never held by the
+   bridge.
 
-A code redeemed is remembered on this machine by its hash, with the invite
-it opened (`remember`, `remembered`): an agent that starts the bridge
-again with the same code renews its token instead of redeeming a spent code.
-No token is kept.
+Every call here is one request to ai-agents
+(``/api/ai-agents/v1/agents/…``): `invite`, `invites`, `revoke`, `asked`,
+`approve` and the attached agents (`attached_agents`, `set_attached`,
+`remove_attached`) with the person's own token; `ask_to_join` and `token`
+with an assertion by the machine key. No token is kept on disk.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,23 +38,34 @@ from typing import Any, Dict, List, Mapping, Optional
 from .contract import CLIENTS, INVITE_MAX_HOURS
 
 __all__ = [
+    "NOT_APPROVED",
+    "PENDING",
     "Grant",
     "InvitesRefused",
+    "approve",
+    "ask_to_join",
+    "asked",
+    "attach_args",
     "attached_agents",
     "client_configs",
     "invite",
     "invites",
-    "redeem",
-    "remember",
-    "remembered",
-    "remembered_path",
+    "key_path",
+    "machine_key",
+    "machine_label",
     "remove_attached",
-    "renew",
     "revoke",
     "set_attached",
+    "token",
     "toml_string",
     "use_transport",
 ]
+
+#: What ai-agents answers a key asking for its token: nothing approved for
+#: it in that session (`NOT_APPROVED`), or a request of its own still waiting
+#: for its sponsor (`PENDING`).
+NOT_APPROVED = 404
+PENDING = 409
 
 #: A transport standing in for ai-agents in a test; ``None`` for the network.
 _TRANSPORT: Optional[Any] = None
@@ -90,16 +104,18 @@ def use_transport(transport: Optional[Any]) -> None:
 
 
 async def _call(
-    token: str, method: str, path: str, body: Optional[Mapping[str, Any]] = None
+    token: Optional[str], method: str, path: str, body: Optional[Mapping[str, Any]] = None
 ) -> Dict[str, Any]:
-    """One call to ai-agents, signed with the person's token: its answer, or the refusal."""
+    """One call to ai-agents: its answer, or the refusal. Signed with the
+    person's token; ``None`` for a call the machine key signs in its body,
+    which carries nobody's sign-in."""
     import httpx
 
     from .service import AGENTS_API, ai_agents_url
 
-    if not token:
+    if token is not None and not token:
         raise InvitesRefused(
-            "Invites are made and redeemed with your own sign-in: `datalayer sign in`."
+            "Invites are made and approved with your own sign-in: `datalayer sign in`."
         )
     address = ai_agents_url()
     if not address:
@@ -107,12 +123,13 @@ async def _call(
             "Invites cannot be read: no ai-agents service is configured (DATALAYER_AI_AGENTS_URL)."
         )
     url = f"{address}{AGENTS_API}{path}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         async with httpx.AsyncClient(timeout=20.0, transport=_TRANSPORT) as client:
             response = await client.request(
                 method,
                 url,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 json=dict(body) if body is not None else None,
             )
     except httpx.HTTPError as error:
@@ -157,7 +174,8 @@ async def invite(
     Returns
     -------
     dict
-        ``{invite, code}``: the code is shown this once.
+        ``{invite}``: it carries no code. The sponsor's agent joins with
+        the key of its machine, once the sponsor approved it.
     """
     if client not in CLIENTS:
         raise InvitesRefused(f"The client is one of {', '.join(CLIENTS)}.", 422)
@@ -167,7 +185,7 @@ async def invite(
     if hours is not None:
         body["hours"] = hours
     answered = await _call(token, "POST", f"/sessions/{address.upper()}/invites", body)
-    return {"invite": answered.get("invite") or {}, "code": answered.get("code") or ""}
+    return {"invite": answered.get("invite") or {}}
 
 
 async def invites(token: str, address: str) -> List[Dict[str, Any]]:
@@ -192,7 +210,7 @@ async def invites(token: str, address: str) -> List[Dict[str, Any]]:
 
 async def revoke(token: str, address: str, uid: str) -> Dict[str, Any]:
     """
-    Revoke an invite: its code and every token made from it are refused from now on.
+    Revoke an invite: the key it was approved for gets no token from now on.
 
     Parameters
     ----------
@@ -220,7 +238,7 @@ class Grant:
     Attributes
     ----------
     token : str
-        The attached token (`ATTACHED_TOKEN_S` long).
+        The attached token (`ATTACHED_TOKEN_S` long), bound to the machine key.
     exp : float
         When it ends, epoch seconds.
     invite : dict
@@ -242,7 +260,7 @@ class Grant:
     @classmethod
     def of(cls, answered: Mapping[str, Any]) -> "Grant":
         """
-        Read ai-agents' answer to a redeem or a renewal.
+        Read ai-agents' answer to a key asking for its token.
 
         Parameters
         ----------
@@ -272,42 +290,185 @@ class Grant:
         return str(self.invite.get("session") or "").upper()
 
 
-async def redeem(token: str, code: str) -> Grant:
+# --- the machine key, and what it asks ------------------------------------------------------
+
+_CLIENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_UNPRINTABLE = re.compile(r"[^\x20-\x7e]")
+
+
+def key_path(client: str) -> Path:
     """
-    Redeem an invite's code with the sponsor's own token, once.
+    Where the machine key of one client is kept on this machine.
+
+    Parameters
+    ----------
+    client : str
+        One of `mentions.contract.CLIENTS`.
+
+    Returns
+    -------
+    Path
+        ``~/.datalayer/agent-runtimes/attached/keys/<client>.key``: a
+        ``0600`` file in a ``0700`` folder.
+    """
+    if client not in CLIENTS or not _CLIENT.fullmatch(client):
+        raise InvitesRefused(f"The client is one of {', '.join(CLIENTS)}.", 422)
+    return Path.home() / ".datalayer" / "agent-runtimes" / "attached" / "keys" / f"{client}.key"
+
+
+def machine_key(client: str) -> Any:
+    """
+    The key pair of this machine for one client, made the first time.
+
+    The private half stays in its file (``0600``, its folder ``0700``): it
+    is never sent, printed or logged. A file another account can read, a
+    symbolic link or what is no key is refused, never replaced.
+
+    Parameters
+    ----------
+    client : str
+        One of `mentions.contract.CLIENTS`.
+
+    Returns
+    -------
+    agent_teams.mentions.proofs.MachineKey
+        The key.
+    """
+    from .proofs import MachineKey
+
+    path = key_path(client)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix" and path.parent.stat().st_mode & 0o077:
+            os.chmod(path.parent, 0o700)
+        return MachineKey.load(path)
+    except PermissionError as refused:
+        raise InvitesRefused(f"This machine's key is not read: {refused}") from None
+    except (OSError, ValueError) as error:
+        raise InvitesRefused(
+            f"This machine's key at {path} is not read ({error}): move it away and attach "
+            "again, which makes a new one for you to approve."
+        ) from None
+
+
+def machine_label() -> str:
+    """What a sponsor reads to know this machine when approving: its host name, one short line."""
+    import socket
+
+    said = _UNPRINTABLE.sub(" ", socket.gethostname() or "")
+    return " ".join(said.split())[:64] or "this machine"
+
+
+async def ask_to_join(key: Any, address: str, client: str, *, label: str = "") -> Dict[str, Any]:
+    """
+    Ask to join a session with this machine's key: it grants nothing until
+    the sponsor, signed in, approves it (`approve`).
+
+    Parameters
+    ----------
+    key : MachineKey
+        This machine's key (`machine_key`).
+    address : str
+        The session, ``<AGENT_ULID>:<SESSION_ULID>``.
+    client : str
+        The native agent.
+    label : str
+        What the sponsor reads to know the machine; `machine_label` unsaid.
+
+    Returns
+    -------
+    dict
+        ``{request, approval_code, expires_in}``: the approval code names
+        the request, and nothing else.
+    """
+    from .proofs import ASK, attach_assertion
+
+    try:
+        assertion = attach_assertion(key, action=ASK, session=address.upper(), client=client)
+    except ValueError as refused:
+        raise InvitesRefused(str(refused), 422) from None
+    return await _call(
+        None,
+        "POST",
+        "/attach/requests",
+        {"assertion": assertion, "label": label or machine_label()},
+    )
+
+
+async def asked(token: str, approval_code: str) -> Dict[str, Any]:
+    """
+    What a request to join asks, read by the signed-in sponsor before approving.
 
     Parameters
     ----------
     token : str
         The sponsor's token.
-    code : str
-        The invite's code.
+    approval_code : str
+        The code the request answered.
 
     Returns
     -------
-    Grant
-        The attached token.
+    dict
+        ``{session, name, client, label, fingerprint, expires_in}``.
     """
-    return Grant.of(await _call(token, "POST", "/invites/redeem", {"code": code}))
+    answered = await _call(
+        token, "POST", "/attach/requests/shown", {"approval_code": approval_code}
+    )
+    return dict(answered.get("request") or {})
 
 
-async def renew(token: str, invite_uid: str) -> Grant:
+async def approve(token: str, approval_code: str) -> Dict[str, Any]:
     """
-    A new attached token for an invite the sponsor redeemed, their standing read again.
+    Approve a request to join, as its sponsor: the key that asked gets
+    tokens for that one session from now on, until the invite ends.
 
     Parameters
     ----------
     token : str
-        The sponsor's token.
-    invite_uid : str
-        The invite's ULID.
+        The sponsor's own token.
+    approval_code : str
+        The code the request answered.
+
+    Returns
+    -------
+    dict
+        ``{invite, agent}``.
+    """
+    return await _call(token, "POST", "/attach/requests/approve", {"approval_code": approval_code})
+
+
+async def token(key: Any, address: str, client: str) -> Grant:
+    """
+    The attached token of a session this machine's key was approved for:
+    five minutes, bound to the key, asked and renewed with the key alone.
+
+    Parameters
+    ----------
+    key : MachineKey
+        This machine's key.
+    address : str
+        The session.
+    client : str
+        The native agent.
 
     Returns
     -------
     Grant
         The attached token.
+
+    Raises
+    ------
+    InvitesRefused
+        With status `NOT_APPROVED` when nothing is approved for this key
+        there, `PENDING` while a request of its own waits for its sponsor.
     """
-    return Grant.of(await _call(token, "POST", f"/invites/{invite_uid.upper()}/token"))
+    from .proofs import TOKEN, attach_assertion
+
+    try:
+        assertion = attach_assertion(key, action=TOKEN, session=address.upper(), client=client)
+    except ValueError as refused:
+        raise InvitesRefused(str(refused), 422) from None
+    return Grant.of(await _call(None, "POST", "/attach/token", {"assertion": assertion}))
 
 
 async def attached_agents(token: str) -> List[Dict[str, Any]]:
@@ -370,69 +531,6 @@ async def remove_attached(token: str, uid: str) -> None:
     await _call(token, "DELETE", f"/attached/{uid.upper()}")
 
 
-# --- the codes redeemed on this machine ----------------------------------------------------
-
-
-def remembered_path() -> Path:
-    """Where the invites redeemed on this machine are kept, by their code's hash."""
-    return Path.home() / ".datalayer" / "agent-runtimes" / "attached" / "invites.json"
-
-
-def _hash(code: str) -> str:
-    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
-
-
-def _kept() -> Dict[str, Any]:
-    try:
-        kept = json.loads(remembered_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return kept if isinstance(kept, dict) else {}
-
-
-def remembered(code: str) -> str:
-    """
-    The invite a code opened on this machine, ``""`` for a code never redeemed here.
-
-    Parameters
-    ----------
-    code : str
-        The invite's code.
-
-    Returns
-    -------
-    str
-        The invite's ULID.
-    """
-    said = _kept().get(_hash(code))
-    return str(said.get("invite_uid") or "") if isinstance(said, dict) else ""
-
-
-def remember(code: str, grant: Grant) -> None:
-    """
-    Keep the invite a code opened, by the code's hash (never the code, never a token).
-
-    Parameters
-    ----------
-    code : str
-        The invite's code.
-    grant : Grant
-        What it was redeemed for.
-    """
-    path = remembered_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    kept = _kept()
-    kept[_hash(code)] = {
-        "invite_uid": str(grant.invite["uid"]),
-        "session": grant.address,
-        "agent_uid": str(grant.agent["uid"]),
-        "expires": str(grant.invite.get("expires") or ""),
-    }
-    path.write_text(json.dumps(kept, indent=1), encoding="utf-8")
-    os.chmod(path, 0o600)
-
-
 # --- what is pasted into a person's own agent -------------------------------------------
 
 
@@ -487,14 +585,21 @@ def toml_string(text: str) -> str:
     return f'"{"".join(written)}"'
 
 
-def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, str]:
+def attach_args(address: str, client: str) -> List[str]:
+    """What follows ``agent`` to start the bridge: an address and a client, no secret."""
+    return ["sessions", "attach", address.upper(), "--client", client]
+
+
+def client_configs(address: str, client: str, program: str = "agent") -> Dict[str, str]:
     """
     The paste-ready configs that start the bridge in a person's own agent.
+    They hold the session's address and nothing secret: the bridge joins
+    with the key of the machine it runs on, once its sponsor approved it.
 
     Parameters
     ----------
-    code : str
-        The invite's code.
+    address : str
+        The session, ``<AGENT_ULID>:<SESSION_ULID>``.
     client : str
         The agent invited.
     program : str
@@ -507,21 +612,28 @@ def client_configs(code: str, client: str, program: str = "agent") -> Dict[str, 
         start, the Codex ``config.toml`` block, the VS Code ``mcp.json``
         entry; the client's own first.
     """
-    args = ["sessions", "attach", code]
     claude = (
         f"claude mcp add --scope user --transport stdio {SERVER_NAME} -- "
-        f"{program} {' '.join(args)}\n"
+        f"{program} {' '.join(attach_args(address, 'claude-code'))}\n"
         "# Mentions pushed into the open session (Claude Code channels, research preview):\n"
         f"claude --dangerously-load-development-channels server:{SERVER_NAME}"
     )
     codex = (
         f"# ~/.codex/config.toml\n[mcp_servers.{SERVER_NAME.replace('-', '_')}]\n"
         f"command = {toml_string(program)}\n"
-        f"args = [{', '.join(toml_string(arg) for arg in args)}]\n"
+        f"args = [{', '.join(toml_string(arg) for arg in attach_args(address, 'codex'))}]\n"
         "tool_timeout_sec = 120"
     )
     vscode = json.dumps(
-        {"servers": {SERVER_NAME: {"type": "stdio", "command": program, "args": args}}},
+        {
+            "servers": {
+                SERVER_NAME: {
+                    "type": "stdio",
+                    "command": program,
+                    "args": attach_args(address, "copilot"),
+                }
+            }
+        },
         indent=2,
     )
     configs = {

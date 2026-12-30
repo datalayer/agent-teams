@@ -149,7 +149,11 @@ class Host(Protocol):
         ``how`` says the reader's ``channel``, a ``connect`` standing in for
         the socket's, and ``opened``: awaited once per connection, as soon
         as it is welcomed, with ``send(text)``, which writes one frame on
-        that connection (a bridge's waits, `contract.wait_frame`).
+        that connection (a bridge's waits, `contract.wait_frame`); and
+        ``prove``, an attached agent's: the listener asks the runtime for
+        the connection's nonce first, and says hello with what
+        ``prove(nonce)`` answers (its token and a proof over that nonce,
+        `presented.joined`) in place of ``token``.
         """
         ...
 

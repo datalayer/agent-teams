@@ -21,6 +21,15 @@ Every one has the header `{"alg": "EdDSA", "kid": "ai-agents-session-v<N>", "typ
 and the claims `iss` (`ai-agents`), `aud` (one string), `iat`, `exp` and `jti`.
 The public keys are a JWKS at `GET /api/ai-agents/v1/keys`.
 
+**What is in use.** The mention token: every mention relayed to an agent's
+runtime carries one, and that route takes nothing else. The attached token,
+with the proofs of the machine key: it is what a person's own agent joins
+with (`agent sessions attach`), and the runtime holding the session checks
+it locally (`agent_teams.mentions.presented`). The revocation notice is
+implemented here with its verifier; a runtime is told of a revocation by
+the platform today. See
+[how a native agent joins](../sessions/security#how-a-native-agent-joins).
+
 ```bash
 pip install "agent-teams[mentions]"
 ```
@@ -230,6 +239,50 @@ a key named beside its own `jwk` are refused (`header`). A `nonce` or an
 can say and a `jti` that is not one line of text as `claims`. The nonce you
 send is ASCII (`new_nonce()`). `ReplaySet` remembers ids for two minutes and at most
 20 000 of them; full, it refuses the next proof rather than forget one early.
+
+`MachineKey.load(path)` reads the key, or makes it the first time: what
+`agent_teams.mentions.invites.machine_key(client)` does for the key of one
+client on a machine.
+
+A runtime behind an ingress that rewrites the host or adds a prefix cannot
+say the URL its caller addressed: `verify_http_proof(…, path=route_path)`
+checks instead that the proof's `htu` ends with the route the runtime
+received. The session is bound by the token's audience.
+
+`agent_teams.mentions.presented` is that whole check for a host, with one
+set of published keys and one `ReplaySet` per process:
+
+```python
+from agent_teams.mentions import presented
+
+# An HTTP call on a route of one session.
+attached = await presented.http(authorization, dpop, method=method, path=path, session=session)
+
+# A socket: the runtime sends a nonce, the hello's credential is the token
+# and a proof over it, joined by "~". A renewed token is said the same way,
+# on the open socket: {"t": "renew", "token": "<token>~<proof>"}.
+attached, token = await presented.hello(credential, nonce=nonce, session=session)
+```
+
+Every refusal is a `PresentedRefused`: a status (401 a token or a proof
+refused, 403 another session's, 429 the replay set full, 503 no keys to
+read) and one sentence.
+
+## Asking ai-agents with the machine key
+
+The bridge asks ai-agents to join, and for each token, with an **attach
+assertion**: a JWS signed by the machine key with its public key in the
+header (`typ` `attach-assertion+jwt`), the audience
+`urn:datalayer:ai-agents:attach`, and the claims `act` (`ask` or `token`),
+`session`, `client`, `iat` and `jti`. It is good for a minute and once, and
+one made to ask gets no token.
+
+```python
+from agent_teams.mentions.proofs import ASK, TOKEN, attach_assertion, verify_attach_assertion
+
+asked = attach_assertion(key, action=ASK, session=session, client="claude-code")
+said = verify_attach_assertion(asked, action=ASK)   # said.jkt, said.session, said.client
+```
 
 ## What a valid attached token does not give
 

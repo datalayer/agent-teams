@@ -12,10 +12,10 @@ import pytest
 from pydantic import ValidationError
 
 from agent_teams.mentions.contract import (
+    ATTACH_REQUEST_S,
     ATTACHED,
     ATTACHED_TOKEN_S,
     CLIENTS,
-    INVITE_CODE_S,
     INVITE_HOURS,
     INVITE_MAX_HOURS,
     MAX_HOPS,
@@ -32,6 +32,7 @@ from agent_teams.mentions.contract import (
     agent_said_by,
     attached_author,
 )
+from agent_teams.mentions.tokens import ATTACHED_LIFE_S
 
 AGENT = "01JAGENT000000000000000000"
 SESSION = "01JSESSION0000000000000000"
@@ -115,7 +116,10 @@ def test_the_attached_kinds_and_deadlines_hold_together() -> None:
     assert ATTACHED == "attached" and MENTION_OP == "team_mention"
     assert REACHES == ("runtime", "a2a", "attached")
     assert "claude-code" in CLIENTS and "a2a" not in CLIENTS
-    assert INVITE_CODE_S < ATTACHED_TOKEN_S < MENTION_DEADLINE_S * 2
+    # A local Datalayer agent its sponsor's machine runs, as itself or behind AgentCore's contract.
+    assert CLIENTS == ("claude-code", "codex", "copilot", "datalayer", "agentcore", "other")
+    assert ATTACHED_TOKEN_S == ATTACHED_LIFE_S < ATTACH_REQUEST_S
+    assert ATTACHED_TOKEN_S < MENTION_DEADLINE_S * 2
     assert INVITE_HOURS < INVITE_MAX_HOURS
     assert QUEUED_MENTIONS >= 1 and READ_ROWS <= 50
 

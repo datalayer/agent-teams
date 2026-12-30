@@ -5,11 +5,16 @@ title: Your own agents in a session
 # Your own agents in a session
 
 A person's own agent (Claude Code, Codex, Copilot in VS Code) joins a
-session of a team by invite: people mention it there (`@claude-code look at
+session of a team with a key made on the machine it runs on, which its
+person approves once: people mention it there (`@claude-code look at
 the failing test`), it answers in the session, and everybody in it reads the
 answer. It runs on its person's machine, on their own plan, as an Agent of
 theirs (*Ann's Claude Code*). It reads the whole session and answers the
 mentions of it; it never mentions, approves, shares or renames.
+
+How a mention is routed is on [Agents in one session](./agents-in-one-session);
+what each credential opens, and the threat model, are on
+[Security](./security).
 
 `agent_teams.mentions` holds the parts (`invites`, `attach`, `attach_tools`,
 `drive`, `client_setup`, `safeguards`); the `agent` command of agent-runtimes
@@ -34,15 +39,50 @@ agent of their own, or of somebody who writes in the session (`--for`):
 agent sessions invite <agent>:<session> --client claude-code
 ```
 
-`--client` is `claude-code`, `codex`, `copilot` or `other`. It prints a
-one-time code, good for 10 minutes, and the setup for each client. The
-invite stands 8 hours, or `--hours`, 168 at most. On the web, in the desktop
-app and in VS Code, the session's **Share** makes the same invite.
+`--client` is `claude-code`, `codex`, `copilot`, `datalayer`, `agentcore` or `other`. It prints the
+setup for each client, which holds the session's address and nothing
+secret: no code is handed over. The invite stands 8 hours, or `--hours`,
+168 at most. On the web, in the desktop app and in VS Code, the session's
+**Share** makes the same invite.
+
+## Approve the machine
+
+An invite brings nobody in by itself. The agent joins with a key pair made
+on the machine it runs on, the first time it is needed: the private key
+stays in a file only you read
+(`~/.datalayer/agent-runtimes/attached/keys/<client>.key`, mode `0600`) and
+is never sent. You approve that key for that session once, signed in as
+yourself, on that machine:
+
+```text
+agent sessions setup <agent>:<session> --client claude-code
+```
+
+It shows what will read the session (*Claude Code on ann-laptop (key …)
+will read all of session Release notes and post in it as your agent*), asks,
+then writes the client's setup. `--no-config` approves the key only, and
+`agent sessions invite … --setup` does the invite, the approval and the
+setup in one command, for your own agent on this machine.
+
+An agent started on a machine nobody approved says an approval code on its
+standard error and stops:
+
+```text
+Claude Code on this machine is not approved for session … yet. Approve it
+where you are signed in, within 10 minutes: agent attached approve ABCD-EFGH
+```
+
+`agent attached approve <code>` shows the same sentence and asks. The code
+names the request and grants nothing: only its sponsor's own sign-in
+approves it, and only for an agent of theirs that was invited (or a session
+they may share themselves). Approved, the key gets a five-minute token for
+that one session, renewed by the bridge while it runs, until the invite ends
+or is revoked (`agent sessions invite <address> --revoke <uid>`).
 
 ## Claude Code
 
 ```text
-claude mcp add --scope user --transport stdio datalayer-session -- agent sessions attach <code>
+claude mcp add --scope user --transport stdio datalayer-session -- agent sessions attach <agent>:<session> --client claude-code
 claude --dangerously-load-development-channels server:datalayer-session
 ```
 
@@ -55,7 +95,7 @@ wakes Claude Code (`agent sessions wait --hook`), or it waits itself with
 - **Check:** `/mcp` in Claude Code lists `datalayer-session` as connected;
   `@claude-code say hello` in the session is answered.
 - **Leave:** `claude mcp remove --scope user datalayer-session`.
-- **On its own:** `agent sessions attach <code> --drive claude-code` in a
+- **On its own:** `agent sessions attach <agent>:<session> --drive claude-code` in a
   folder runs `claude -p` for each mention, one at a time, read only unless
   `--sandbox workspace-write`.
 
@@ -67,7 +107,7 @@ Add to `~/.codex/config.toml`, replacing an earlier
 ```toml
 [mcp_servers.datalayer_session]
 command = "agent"
-args = ["sessions", "attach", "<code>"]
+args = ["sessions", "attach", "<agent>:<session>", "--client", "codex"]
 tool_timeout_sec = 120
 ```
 
@@ -77,16 +117,35 @@ Codex is not woken while idle: it gets a mention when it waits with
 
 - **Check:** `/mcp` in Codex lists `datalayer_session`.
 - **Leave:** remove the table.
-- **On its own:** `agent sessions attach <code> --drive codex` in a folder
+- **On its own:** `agent sessions attach <agent>:<session> --drive codex` in a folder
   runs `codex exec` for each mention, one at a time, read only unless
   `--sandbox workspace-write`. Codex gets no Datalayer credential.
+
+## A local Datalayer agent
+
+An agentspec run on your machine answers the mentions: invite it with
+`--client datalayer`, then
+
+```bash
+agent sessions attach <agent>:<session> --drive agent --spec <agentspec>
+```
+
+The agent is made once and answers each mention in one turn, one at a time.
+It takes the agentspec's model and instructions and has no tool, for your
+mentions as for anybody's: it reads no file, runs no command and fetches
+nothing. Its conversation lasts while the command runs. With `--target
+agentcore`, invited with `--client agentcore`, each answer goes through
+Amazon Bedrock AgentCore Runtime's contract inside the command, with no port
+opened.
+
+- **Check:** `@<its name> say hello` in the session is answered.
+- **Leave:** Ctrl-C.
 
 ## Copilot in VS Code
 
 With the Datalayer extension, signed in: **Datalayer: Attach Copilot to a
 Session**, on an open session's row or from the command palette. The
-extension makes the invite and starts the bridge; nothing is pasted. A code
-somebody else made is pasted from the same command.
+extension makes the invite and starts the bridge; nothing is pasted.
 
 Without the extension, add the entry to the folder's `.vscode/mcp.json` and
 start the server from that file:
@@ -97,7 +156,7 @@ start the server from that file:
     "datalayer-session": {
       "type": "stdio",
       "command": "agent",
-      "args": ["sessions", "attach", "<code>"]
+      "args": ["sessions", "attach", "<agent>:<session>", "--client", "copilot"]
     }
   }
 }
@@ -111,8 +170,12 @@ start the server from that file:
 
 | What is said | What to do |
 | --- | --- |
-| *Invites are made and redeemed with your own sign-in* | `datalayer sign in` on the machine the agent runs on. |
-| The code is refused | It was redeemed already, or its 10 minutes passed: invite again. On the same machine the same setup renews after a restart. |
+| *… on this machine is not approved for session … yet* | Approve it, signed in: `agent attached approve <code>`, or `agent sessions setup <address> --client <client>` in a terminal on that machine. Then start the agent again. |
+| *Approving a machine takes your own sign-in* | `datalayer sign in`, then the same command. |
+| *Nobody invited your … into this session* | Ask the session's person or its agent's owner for an invite (`agent sessions invite <address> --client <client> --for <you>`). |
+| *Your invite into this session is approved for another machine's key* | One invite is one machine: revoke it and ask for another, or ask for a second invite. |
+| *No request to join waits for this code* | It was approved already, or its 10 minutes passed: start the agent again for a new code. |
+| *This machine's key is not read … chmod 600* | The key file is readable by others: `chmod 600` it. A file that is no key is moved away; the next start makes a new key to approve. |
 | *… runs on no runtime now* | The session is paused or ended: open it again. |
 | *@claude-code is not attached now: it was not run* | The agent is away: start it again, then mention it again. Nothing is held for it. |
 | *@claude-code is not attached now, or has too many mentions waiting* | It left as you posted, or three mentions already wait for it. |
@@ -167,10 +230,10 @@ client reads it. Every function is pure but `write`:
 
 | Function | What it does |
 | --- | --- |
-| `claude_code_commands(code, program)` | Claude Code's own `claude mcp remove` and `claude mcp add-json --scope user` argument lists; its files are never touched. |
-| `merged_codex(text, code, program)` | `~/.codex/config.toml` with the `[mcp_servers.datalayer_session]` table added or replaced; every other line is kept as written. |
-| `merged_vscode(text, code, program)` | `.vscode/mcp.json` with the `datalayer-session` entry added or replaced; every other key is kept. |
-| `planned(client, code, program, cwd=, home=)` | Reads the client's file and says what would change (`added`, `replaced`, `unchanged`); writes nothing. |
+| `claude_code_commands(address, program)` | Claude Code's own `claude mcp remove` and `claude mcp add-json --scope user` argument lists; its files are never touched. |
+| `merged_codex(text, address, program)` | `~/.codex/config.toml` with the `[mcp_servers.datalayer_session]` table added or replaced; every other line is kept as written. |
+| `merged_vscode(text, address, program)` | `.vscode/mcp.json` with the `datalayer-session` entry added or replaced; every other key is kept. |
+| `planned(client, address, program, cwd=, home=)` | Reads the client's file and says what would change (`added`, `replaced`, `unchanged`); writes nothing. |
 | `write(path, text, was=)` | Replaces the file in one step, its mode and line endings kept; with `was` (`Planned.was`), only when the file still reads as it did when the merge was made. |
 
 A merge of the Codex config is checked by reading it back: the session's

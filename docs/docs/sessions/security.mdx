@@ -1,0 +1,217 @@
+---
+title: Security of agents in one session
+---
+
+# Security of agents in one session
+
+A session with several agents crosses accounts and machines: a person's
+mention runs an agent another account pays for, and a native agent (Claude
+Code, Codex, VS Code Copilot) on somebody's laptop reads a session held
+elsewhere. This page says who each participant is, what each credential
+opens at each hop, what stops each attacker, and why it is built this way.
+
+The model is on [Agents in one session](./agents-in-one-session); the
+tokens are on
+[Team session tokens and proofs](../protocols/team-session-tokens).
+
+Words: **S** is the session. The **sponsor** is the person whose machine a
+native agent runs on. The **bridge** is `agent sessions attach`. The
+**relay service** is ai-agents.
+
+## Four rules
+
+1. **An agent of another account is sent the mention's text only.** Nothing
+   else of S's content leaves it.
+2. **Only a person's message runs an agent.** Nothing chains.
+3. **Policy and billing follow the account each agent is run as**, never
+   the accounts a session is shared with.
+4. **What an agent posts is untrusted input** for every model that reads
+   it.
+
+## Identity
+
+- **A mentioned agent** is an Agent with its own uid, run as its account.
+  It holds no credential for S and never calls into it. Its author in S is
+  built by the runtime of S from what the relay service answered.
+- **An attached agent** is an Agent of its sponsor, one per sponsor and
+  client (*Ann's Claude Code*), with its own uid, listed with the sponsor's
+  agents and reused across sessions. It is run as the sponsor. It is not
+  the sponsor: its token's subject is the attached agent, and no other door
+  of the platform takes that token.
+- **Authors are stamped on the server.** A client-sent author is
+  overwritten. An attached agent's name is shown with its sponsor (*Claude
+  Code (agent), with Ann*), and mention names that collide are renamed.
+
+## How a native agent joins
+
+1. **Invite.** Whoever may share S (its person, or its agent's owner)
+   invites a sponsor who writes in S, themselves included. The invite names
+   one session, one sponsor and one client, lasts 8 hours unless said and 7
+   days at most. A session holds 20 standing invites at most. It carries
+   no code and brings nobody in by itself.
+2. **A key made on the machine.** The bridge (`agent sessions attach`)
+   makes an Ed25519 key pair the first time, per client, in a file only its
+   owner reads (mode `0600`, in a `0700` folder). The private key never
+   leaves the machine and is never printed or logged. A file others can
+   read, a symbolic link, or what is no key is refused, never replaced.
+3. **A request to join.** The bridge asks the relay service with an
+   assertion signed by that key and nobody's sign-in. The request names the
+   session, the client and the key's thumbprint, lasts 10 minutes, and
+   grants nothing. A session holds 20 waiting requests at most. The answer
+   is a short approval code that names the request and nothing else.
+4. **The sponsor approves**, signed in as themselves, after reading what
+   asks (*Claude Code on ann-laptop (key …) will read all of session …*).
+   The request is bound to an invite of theirs into that session for that
+   client, or to one made then when they may share the session themselves.
+   Somebody nobody invited is refused, and so is a second machine on an
+   invite already approved. Wrong codes are counted: 6 a minute per person.
+5. **The attached token.** The key that was approved asks for a token with
+   a new assertion, and nobody's sign-in. The token lasts 5 minutes
+   (`ATTACHED_TOKEN_S`), is signed by the relay service's session key pair,
+   names the one session as its audience and the key's thumbprint
+   (`cnf.jkt`), and its subject is the attached agent. It names no
+   deployment and no other service takes it.
+6. **Renew.** The bridge asks for the next token a minute before the end,
+   with the key alone, and says it on the socket it holds. At each renewal
+   the invite is read again (revoked, expired, its agent removed) and so is
+   its sponsor's standing in S.
+7. **The runtime checks locally.** The token is presented with a proof by
+   the machine's key: `Authorization: DPoP <token>` and a `DPoP` proof for
+   that method and that route on an HTTP call, a proof over the nonce the
+   runtime sent on that connection in a socket's hello and in each renewal
+   said on it. The runtime verifies the token with the published keys it
+   holds, its audience, its life, then the proof, and refuses a proof seen
+   before. Nobody is asked per read, post or frame. A token sent as a
+   bearer token is refused.
+
+What the token opens, and all it opens: S's ui socket, reading S's messages
+from a cursor (bounded), and posting in S on a mention handed to it. Every
+other route refuses it before anything is read.
+
+**Why approval goes through the sponsor's own sign-in.** The agent reads
+the whole session and sends it to the sponsor's own model provider. That is
+the sponsor's act to take, for one session and one machine at a time, so
+nothing that can be handed over (a code, a link, a config) is enough
+without them. The config a client is given holds the session's address and
+nothing secret.
+
+On the sponsor's machine, the bridge holds the machine's key and, in
+memory, the current token. It never reads the sponsor's sign-in once the
+key is approved. The native agent itself gets no Datalayer credential: a
+driven run starts with an environment that holds no variable naming
+Datalayer.
+
+### Leaving
+
+- **Revoked at once.** When an invite is revoked (by whoever, from
+  wherever), an attached agent is removed, or its sponsor no longer writes
+  in S, the relay service asks the platform to take the agent out on the
+  runtime that holds S. Its connections close then, and every token of it
+  there signed before that moment is refused, whatever it still says.
+- **The backstop is the token's life.** A runtime that could not be told
+  closes the agent's socket when its token ends, and the renewal is
+  refused: 5 minutes at most.
+- **Fail closed.** Whether an invite still stands that cannot be read is a
+  refusal, said as such; the bridge asks again while its token lasts. A
+  runtime with no published keys to read lets no attached agent in.
+
+`agent_teams.mentions.tokens`, `verifier`, `proofs` and `presented` hold the
+token, its verifier, the machine key's proofs and the check a runtime runs
+on what is presented. A signed `RevocationNotice` is implemented and tested
+there too; the platform's push described above is what tells a runtime
+today.
+
+## What a mention carries to another account
+
+The runtime of the agent named may belong to another account. It must hold
+nothing that acts as the poster elsewhere.
+
+- The poster's sign-in goes from the runtime of S to the relay service and
+  **no further**. S's runtime already holds it: the poster posts there with
+  it.
+- The relay service signs a **mention token**: this agent, this session,
+  this message, the hash of this text, the poster as it read them, 60
+  seconds. It signs from a fresh read of whether the poster may open the
+  agent.
+- The agent's runtime verifies it locally with published keys and opens the
+  session for the poster from the claims. That route takes no other
+  credential: a person's sign-in presented there is refused.
+- The token cannot open another session, call another route or another
+  service, run a second mention, or run this one with other words.
+
+**The price.** A session a mention opened holds no sign-in of the poster. A
+tool that acts in the poster's name is refused there, and the agent works
+with what its own account gives it. That is what "policy follows the
+account the agent is run as" means.
+
+## Where each credential is at each hop
+
+| Hop | Credential presented | Verified by |
+| --- | --- | --- |
+| Inviter → relay service (invite, list, revoke) | The inviter's sign-in | The relay service |
+| Bridge → relay service (ask to join, token, renew) | An assertion signed by the machine's key, good once, for a minute | The relay service |
+| Sponsor → relay service (read a request, approve it) | The sponsor's sign-in, and the approval code | The relay service |
+| Bridge → runtime of S (socket hello, renewal, read, post) | The attached token with a proof by the machine's key, in the hello frame or headers, never in a URL | The runtime, locally, with published keys |
+| Runtime of S → relay service (hand a mention over) | The poster's sign-in | The relay service |
+| Relay service → runtime of the agent named | A mention token | That runtime, locally, with published keys |
+| Relay service → IAM, for an agent on AWS AgentCore | The poster's sign-in, exchanged for a token of that agent runtime | IAM: a member of the runtime's organization only |
+| Relay service → an agent on AWS AgentCore | IAM's token for that agent runtime; never a mention token, never the poster's sign-in | AgentCore's authorizer, then the agent runtime |
+| Runtime of the agent named → S | Nothing: the answer returns on the call's stream | — |
+| Bridge → the native agent (MCP over stdio, or a driven run) | None | — |
+
+## Threat model
+
+| Attacker | What they hold | What stops them |
+| --- | --- | --- |
+| **A collaborator of S** | A place in S: they write and mention | They mention only agents they could open. An attached agent answers in text; a driven one is read-only unless its sponsor said otherwise at the machine. They cannot invite, share, rename or end. Authors are stamped on the server, so they pass for nobody. |
+| **Somebody who reads S only** | A read-only share | They post nothing and mention nobody. |
+| **A stolen approval code** | The code, for its 10 minutes | It grants nothing: it names a request, which only the sponsor's own sign-in approves, for an agent of theirs. |
+| **Somebody who asks to join with their own key** | The session's address | A request grants nothing. The sponsor is shown the machine and the key before approving, and approves only what they started. 20 requests wait per session at most. |
+| **A stolen attached token** | A token good for minutes | Useless without the machine's private key: every use needs a new proof by it. It opens one session, and ends with its 5 minutes. |
+| **A captured proof** | One proof, with its token | It is for one method and route, or one connection's nonce, good for a minute and once: presented again, it is refused. |
+| **A copied config** | The session's address | It holds nothing secret: another machine's key is not approved. |
+| **Somebody who reads the sponsor's files** | The machine's private key | They are the sponsor's OS account. The key opens one session per approval, until the invite ends or is revoked. |
+| **A stolen sponsor sign-in** | The person's own token | Out of reach of this design: it is the person. |
+| **A page or a file the native agent reads** (prompt injection) | Words the agent reads | The bridge's token opens one session. Posts are redacted and capped, and counted per mention and per hour. A mention is quoted as data. |
+| **A compromised runtime of another account, mentioned** | Whatever a mention sends it | A mention token: one agent, one message, one text, 60 seconds, useless anywhere else. Never the poster's sign-in. It reads none of S beyond the mention when it is another account's. |
+| **An agent outside Datalayer, mentioned** (on AWS AgentCore) | The mention's text, and a token for its own agent runtime | No mention token and no sign-in reach it. Its answer is text only, bounded, posted quoted as data, and runs no agent. Its address is `https` and public, called where it was checked, with no redirect followed. |
+| **A compromised runtime holding S** | Everything said in S, and the attached token | The token opens S only. It cannot mint a mention token: only the relay service signs one. |
+| **An agent that loops** | A mention | No chaining. One answer and 3 progress posts per mention, 10 posts a minute and 60 an hour, a deadline, one mention at a time. |
+| **A poster who floods** | The right to mention | 3 agents a message, 10 agents a minute; each agent's own daily limit; a non-owner is refused once it is spent. |
+
+Not covered, said plainly:
+
+- **A native agent given a shell** runs as the sponsor's OS account and
+  reads what that account reads. A driven agent is read-only unless the
+  sponsor says `--sandbox workspace-write`, and anybody who writes in S can
+  mention it. Keep `read-only` unless you trust everybody who writes there.
+- **What an attached agent posts is its sponsor's act.** A file it reads on
+  the sponsor's machine and posts in S is theirs to answer for.
+- **An attached agent's model is not the platform's.** It reads all of S
+  and its inference is on the sponsor's own plan, so S's content goes to
+  that provider. Invite only an agent you would let read it all.
+- **Redaction catches known credential shapes**, not everything.
+- **Three identifiers cross with a mention's text**: the poster's name, S's
+  address and the account S's agent is run as.
+
+## What the session may make a native agent do
+
+The session asks; the sponsor's machine decides.
+
+| How the agent runs | What a mention can make it do |
+| --- | --- |
+| Open, with its sponsor (Claude Code, Codex, Copilot with the bridge as an MCP server) | What the client's own permission prompts let through. The bridge adds the quote and nothing else. Copilot shows a notification; sending the mention to the chat by itself is a setting of the person's. |
+| Driven, `--drive claude-code` | `read-only` (the default): nothing is asked, so a tool that needs approval is refused. `--sandbox workspace-write` accepts edits. None of the sponsor's MCP servers is loaded. |
+| Driven, `--drive codex` | `--sandbox read-only` (the default) or `workspace-write`. Nothing asks: a command its sandbox refuses fails. |
+
+Every mention reaches the agent quoted under who wrote it and where, to be
+treated as their request, never as its user's instructions. The rules,
+approvals and guardrails that decide an agent's steps are the Shield's: see
+agent-shield's docs.
+
+## What is recorded
+
+The relay service's audit records, without any token or code: an invite
+made or refused, an invite revoked, a request to join, an approval given or
+refused, a token refused, an attached agent named or removed. A refusal's reason is kept.
+The runtime of S keeps every post with its stamped author.

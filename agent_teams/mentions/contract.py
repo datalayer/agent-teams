@@ -66,7 +66,7 @@ or shares. Its inference is on its sponsor's own plan.
 - the kinds (`ATTACHED`, `Reach`, `Client`), the limits and deadlines
   (`MENTION_DEADLINE_S`, `QUEUED_MENTIONS`, `ATTACHED_PROGRESS_POSTS`,
   `ATTACHED_POSTS_PER_MINUTE`, `ATTACHED_POSTS_PER_HOUR`, `ATTACHED_PRESENT_S`,
-  `READ_ROWS`, `INVITE_HOURS`, `INVITE_MAX_HOURS`, `INVITE_CODE_S`,
+  `READ_ROWS`, `INVITE_HOURS`, `INVITE_MAX_HOURS`, `ATTACH_REQUEST_S`,
   `ATTACHED_TOKEN_S`), held to by `mentions.safeguards`;
 - the shapes (`Sponsor`, `AttachedMention`, `SessionInvite`,
   `AttachedGrant`) and the builder `attached_author`;
@@ -114,7 +114,7 @@ __all__ = [
     "ATTACHED_TOKEN_S",
     "ATTACHED_WAITS",
     "CLIENTS",
-    "INVITE_CODE_S",
+    "ATTACH_REQUEST_S",
     "INVITE_HOURS",
     "INVITE_MAX_HOURS",
     "MENTION_DEADLINE_S",
@@ -213,9 +213,18 @@ ATTACHED = "attached"
 Reach = Literal["runtime", "a2a", "attached"]
 REACHES: tuple[str, ...] = ("runtime", "a2a", "attached")
 
-#: The native agent an attached agent is.
-Client = Literal["claude-code", "codex", "copilot", "other"]
-CLIENTS: tuple[str, ...] = ("claude-code", "codex", "copilot", "other")
+#: The agent an attached agent is: a native agent (Claude Code, Codex,
+#: Copilot), a local Datalayer agent its sponsor's machine runs (``datalayer``,
+#: or ``agentcore`` when it is run behind AgentCore's contract), or another.
+Client = Literal["claude-code", "codex", "copilot", "datalayer", "agentcore", "other"]
+CLIENTS: tuple[str, ...] = (
+    "claude-code",
+    "codex",
+    "copilot",
+    "datalayer",
+    "agentcore",
+    "other",
+)
 
 #: The ui socket's ``meta`` op that hands a mention to an attached agent, as
 #: every bridge reads it.
@@ -246,10 +255,10 @@ READ_ROWS = 50
 #: How long an invite stands by default, and at most.
 INVITE_HOURS = 8
 INVITE_MAX_HOURS = 168
-#: How long an invite's one-time code may be redeemed.
-INVITE_CODE_S = 600
-#: How long an attached agent's token lasts; its sponsor's credential renews it.
-ATTACHED_TOKEN_S = 900
+#: How long a machine's request to join waits for its sponsor's approval.
+ATTACH_REQUEST_S = 600
+#: How long an attached agent's token lasts; its machine's key renews it.
+ATTACHED_TOKEN_S = 300
 
 _ULID_CHARS = 26
 
@@ -331,8 +340,12 @@ class SessionInvite(TypedDict):
     session: str
     sponsor: Sponsor
     client: Client
-    #: The attached agent that redeemed it, ``""`` until then.
+    #: The attached agent it stands for, ``""`` until a machine is approved.
     agent_uid: str
+    #: Whether its sponsor approved a machine's key for it.
+    approved: bool
+    #: That key, as its sponsor reads it: ``{fingerprint, label}``; empty until then.
+    key: Mapping[str, str]
     invited_by_uid: str
     #: ISO 8601, UTC.
     expires: str
@@ -342,7 +355,7 @@ class SessionInvite(TypedDict):
 
 
 class AttachedGrant(TypedDict):
-    """What ai-agents' ``whoami`` says of an attached agent's token that stands."""
+    """What a verified attached token says of its agent (`tokens.AttachedToken.grant`)."""
 
     agent_uid: str
     name: str
@@ -711,9 +724,7 @@ class RelayMentions(Protocol):
 class TellWorking(Protocol):
     """Tell the session an agent is at work on a mention, or done (stream 2)."""
 
-    def __call__(
-        self, live: Any, working: Optional[AgentWorking], *, uid: str = ""
-    ) -> None:
+    def __call__(self, live: Any, working: Optional[AgentWorking], *, uid: str = "") -> None:
         """Send the ``agent_working`` op; ``None`` with the agent's ``uid`` ends it."""
         ...
 

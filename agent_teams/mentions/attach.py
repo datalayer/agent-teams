@@ -4,10 +4,10 @@
 
 """The bridge between a session and a person's own agent on its sponsor's machine.
 
-``agent sessions attach <code>`` runs it for Claude Code, Codex or VS Code
-(`mentions.attach_tools` speaks MCP to them over stdio). It holds the
-session's ui socket with the attached token (the host's `listen`, what
-``agent sessions join`` reads), and:
+``agent sessions attach <address> --client <client>`` runs it for Claude
+Code, Codex or VS Code (`mentions.attach_tools` speaks MCP to them over
+stdio). It holds the session's ui socket with the attached token (the
+host's `listen`, what ``agent sessions join`` reads), and:
 
 - keeps each mention handed to its agent (the ``team_mention`` op whose
   ``to`` is its uid), once, until it is answered or its deadline passes;
@@ -25,10 +25,19 @@ the number changes, the number said again to a socket connected again): the
 runtime reads the agent's presence from them, so a bridge that is up with
 nobody waiting makes nobody present. No connection and no timer is added.
 
-Nothing polls: mentions are pushed on the socket and waiters are woken. The
-attached token lives `ATTACHED_TOKEN_S`; the bridge renews it with the
-sponsor's own credential a minute before it ends and connects again. An
-invite revoked, expired or removed stops the bridge, its reason said.
+Nothing polls: mentions are pushed on the socket and waiters are woken.
+
+**What it presents.** The attached token is bound to the key of this
+machine (`proofs.MachineKey`), and is useless without it: each read and
+each post carries a new proof signed by the key (``Authorization: DPoP``),
+and the socket's hello a proof over the nonce the runtime sent on that
+connection. The token lives `ATTACHED_TOKEN_S` (five minutes); a minute
+before it ends the bridge asks ai-agents for the next one with the key
+alone, and says it on the socket it holds, which stays open: nothing is
+missed and nothing connects again. The bridge holds nobody's sign-in. An
+invite revoked, expired or removed is refused at the next renewal, which
+stops the bridge, its reason said; the runtime closes the socket when the
+token ends.
 """
 
 from __future__ import annotations
@@ -53,6 +62,7 @@ __all__ = [
     "Bridge",
     "RECONNECTS",
     "RENEW_EARLY_S",
+    "RENEW_RETRY_S",
     "WAIT_MAX_S",
     "ask_waits",
     "waits_dir",
@@ -63,6 +73,9 @@ logger = logging.getLogger(__name__)
 
 #: How long before its end the attached token is renewed, in seconds.
 RENEW_EARLY_S = 60.0
+
+#: How long before a renewal ai-agents did not answer is asked again, in seconds.
+RENEW_RETRY_S = 5.0
 
 #: The longest one wait answers in (an agent's tool call times out at 60 s).
 WAIT_MAX_S = 50.0
@@ -109,7 +122,9 @@ class Bridge:
     grant : Grant
         The attached token, and what it is for.
     renew : callable
-        ``await renew(invite_uid) -> Grant``: a new token, asked with the sponsor's credential.
+        ``await renew() -> Grant``: the next token, asked of ai-agents with the machine key.
+    key : agent_teams.mentions.proofs.MachineKey
+        This machine's key: what the token is bound to, and what signs each proof.
     http : httpx.AsyncClient, optional
         The client the runtime is called with (a test's).
     connect : callable, optional
@@ -122,7 +137,8 @@ class Bridge:
         self,
         base: str,
         grant: Grant,
-        renew: Callable[[str], Awaitable[Grant]],
+        renew: Callable[[], Awaitable[Grant]],
+        key: Any,
         *,
         http: Optional[Any] = None,
         connect: Optional[Callable[..., Any]] = None,
@@ -131,6 +147,7 @@ class Bridge:
         self.base = base.rstrip("/")
         self.grant = grant
         self._renew = renew
+        self._key = key
         self._http = http
         self._connect = connect
         self._clock = clock
@@ -153,6 +170,10 @@ class Bridge:
         #: The waits open now (`next_mention`), told to the runtime as they change.
         self.waits = 0
         self._waits_changed = asyncio.Event()
+        #: The open socket: what writes a frame on it, and the nonce the
+        #: runtime sent on it. ``None`` and ``""`` while none is open.
+        self._send: Optional[Callable[[str], Awaitable[None]]] = None
+        self._nonce = ""
 
     @property
     def agent_uid(self) -> str:
@@ -302,18 +323,24 @@ class Bridge:
     # --- the runtime ----------------------------------------------------------------------
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        """One call to the session's routes with the attached token."""
+        """One call to the session's routes with the attached token and a
+        new proof by the machine key, for this method and this route."""
         import httpx
 
-        headers = {"Authorization": f"Bearer {self.grant.token}"}
+        from .proofs import http_proof
+
+        url = f"{self.url}{path}"
+        token = self.grant.token
+        headers = {
+            "Authorization": f"DPoP {token}",
+            "DPoP": http_proof(self._key, method=method, url=url, token=token),
+        }
         if self._http is None:
             # One client for the bridge's life: its connection is kept, no
             # handshake per read or post.
             self._http = httpx.AsyncClient(timeout=30.0)
         try:
-            return await self._http.request(
-                method, f"{self.url}{path}", headers=headers, **kwargs
-            )
+            return await self._http.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as error:
             raise AttachRefused(
                 f"The session's runtime did not answer: {error}"
@@ -401,6 +428,49 @@ class Bridge:
 
     # --- the socket -----------------------------------------------------------------------
 
+    def _prove(self, nonce: str) -> str:
+        """The hello's credential on a socket that just sent `nonce`: the
+        current token and a proof over that nonce, by the machine key."""
+        from .presented import joined
+        from .proofs import hello_proof
+
+        self._nonce = nonce
+        token = self.grant.token
+        return joined(token, hello_proof(self._key, nonce=nonce, token=token))
+
+    async def _say_renewed(self) -> None:
+        """Say the renewed token on the open socket, with a proof over its
+        nonce: the socket stays open past the token it said hello with. With
+        no socket open, the next hello says it."""
+        from .presented import renew_frame
+        from .proofs import hello_proof
+
+        send, nonce = self._send, self._nonce
+        if send is None or not nonce:
+            return
+        token = self.grant.token
+        with contextlib.suppress(Exception):  # a socket closing: the next hello says it
+            await send(renew_frame(token, hello_proof(self._key, nonce=nonce, token=token)))
+
+    async def _renewed(self) -> None:
+        """Ask ai-agents for the next token, with the machine key. A refusal
+        is raised: the invite stands no more. ai-agents not answering, or
+        not able to decide just now (no status, 429, 5xx), decides nothing:
+        it is asked again every `RENEW_RETRY_S` while the token held still
+        stands, then raised.
+        """
+        from .invites import InvitesRefused
+
+        while True:
+            try:
+                self.grant = await self._renew()
+                return
+            except InvitesRefused as refused:
+                undecided = refused.status in (0, 429) or refused.status >= 500
+                if not undecided or self._clock() + RENEW_RETRY_S >= self.grant.exp:
+                    raise
+            await asyncio.sleep(RENEW_RETRY_S)
+
     async def _listen(self) -> None:
         """Read the session's socket with the current token, keeping the
         mentions, and telling it the waits open (`_tell_waits`).
@@ -411,44 +481,53 @@ class Bridge:
             # Welcomed, once per connection: the one before is told no more.
             for one in telling:
                 one.cancel()
+            self._send = send
             telling[:] = [asyncio.ensure_future(self._tell_waits(send))]
 
         try:
             async for body in host().listen(
                 self.base,
-                self.grant.token,
+                "",
                 self.session_uid,
                 channel="",
                 connect=self._connect,
                 opened=opened,
+                prove=self._prove,
             ):
                 if MENTION_OP in body:
                     self.heard(body[MENTION_OP])
         finally:
+            self._send, self._nonce = None, ""
             for one in telling:
                 one.cancel()
 
     async def run(self) -> None:
         """
-        Hold the socket until the invite stands no more: renewed before the
-        token ends, connected again with the new one. A socket that closes
-        is connected again after a renewal (which ai-agents refuses once the
-        invite is revoked, expired or removed), `RECONNECTS` times in a row
-        at most. Why it stopped is kept in `stopped`, and every waiter woken.
+        Hold the socket until the invite stands no more. A minute before
+        the token ends the next one is asked of ai-agents with the machine
+        key and said on the open socket. A socket that closes is connected
+        again after a renewal (which ai-agents refuses once the invite is
+        revoked, expired or removed, or its sponsor let out), `RECONNECTS`
+        times in a row at most. Why it stopped is kept in `stopped`, and
+        every waiter woken.
         """
         from .invites import InvitesRefused
 
         SaidRefused = host().listen_refused  # noqa: N806 - an exception's class
 
         failures = 0
+        listening: Optional["asyncio.Future[None]"] = None
+        started = self._clock()
         try:
             while True:
-                listening = asyncio.ensure_future(self._listen())
-                started = self._clock()
-                renew_in = self.grant.exp - RENEW_EARLY_S - started
+                if listening is None:
+                    listening = asyncio.ensure_future(self._listen())
+                    started = self._clock()
+                renew_in = self.grant.exp - RENEW_EARLY_S - self._clock()
                 done, _ = await asyncio.wait({listening}, timeout=max(0.0, renew_in))
                 if listening in done:
                     why = listening.exception()
+                    listening = None
                     failures = 1 if self._clock() - started > 60.0 else failures + 1
                     refused = getattr(why, "code", None) in REFUSED_CODES
                     # A token renewed a moment ago and refused still: the
@@ -456,17 +535,22 @@ class Bridge:
                     if failures > RECONNECTS or (refused and failures > 1):
                         raise AttachRefused(str(why or "The session's socket closed."))
                     # Stands it still? ai-agents says it, then the socket again.
-                    self.grant = await self._renew(str(self.grant.invite["uid"]))
+                    await self._renewed()
                     await asyncio.sleep(min(2.0**failures, 10.0))
                     continue
-                listening.cancel()
-                with contextlib.suppress(asyncio.CancelledError, SaidRefused):
-                    await listening
-                self.grant = await self._renew(str(self.grant.invite["uid"]))
+                await self._renewed()
+                if self.grant.exp - RENEW_EARLY_S <= self._clock():
+                    # A token that ends within the minute: the invite's last.
+                    await asyncio.sleep(max(1.0, self.grant.exp - self._clock()))
+                await self._say_renewed()
         except (AttachRefused, SaidRefused, InvitesRefused) as refused:
             self.stopped = f"Attached no more to session {self.address}: {refused}"
             logger.warning(self.stopped)
         finally:
+            if listening is not None:
+                listening.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await listening
             self._arrived.set()
 
     # --- the local socket of `agent sessions wait` -----------------------------------------
@@ -602,7 +686,7 @@ async def ask_waits(
         found = sorted(waits_dir().glob("*.sock")) if waits_dir().exists() else []
         if len(found) != 1:
             raise AttachRefused(
-                "No agent is attached on this machine: `agent sessions attach <code>`."
+                "No agent is attached on this machine: `agent sessions attach <address>`."
                 if not found
                 else "Several sessions have an agent attached here: name one with --session."
             )
