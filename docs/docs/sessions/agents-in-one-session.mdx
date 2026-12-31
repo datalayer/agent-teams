@@ -59,7 +59,10 @@ this`) runs those agents and not the session's own: it is kept in the
 session, everybody reads it, and no model is called for the session's own
 agent (`relay.addressed`); its run says the AG-UI custom event
 `team.for_others` (`contract.FOR_OTHERS_EVENT`) and no answer. A plain `@word` that names no agent is a message
-for the session's own agent. When who may be mentioned cannot be read, the
+for the session's own agent, alone or beside other agents' names: the
+session's own agent answers, and the other agents named are run too.
+ai-agents says what the poster types the session's own agent as beside the
+list of who may be mentioned (`own`), in no row of it. When who may be mentioned cannot be read, the
 session's own agent answers, and the poster is told the agents mentioned were
 not run.
 

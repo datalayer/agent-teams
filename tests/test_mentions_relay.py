@@ -258,6 +258,53 @@ async def test_the_name_ai_agents_lists_its_own_agent_under_is_its_own(
     assert len(asked) == 1
 
 
+async def test_the_name_ai_agents_says_apart_for_its_own_agent_is_its_own(
+    mentions_host: StandInHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ai-agents lists the own agent in no row and says its name apart (`own`)."""
+    import httpx
+
+    researcher = _row("researcher", 1)
+
+    class Answering:
+        def __init__(self, **said: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "Answering":
+            return self
+
+        async def __aexit__(self, *left: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+            return httpx.Response(200, json={"agents": [researcher], "own": ["@team-scribe"]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", Answering)
+    monkeypatch.setenv("DATALAYER_AI_AGENTS_URL", "https://agents.example")
+    live = StandInSession(OWN, SESSION)
+    assert not (await relay.addressed(live, "@team-scribe go on", ADA)).elsewhere
+    assert not (await relay.addressed(live, "@team-scribe and @researcher: both", ADA)).elsewhere
+    assert (await relay.addressed(live, "@researcher alone", ADA)).elsewhere
+    # Its name is no row anybody is offered, and nothing a mention runs.
+    assert [row["mention"] for row in await mentionable.mentionable_for(live, ADA)] == ["@researcher"]
+
+
+async def test_a_name_nobody_is_typed_as_beside_another_agent_runs_its_sessions_own(
+    mentions_host: StandInHost,
+) -> None:
+    """A name not read may be the own agent's: it answers, and the other is run as named."""
+    researcher = _row("researcher", 1)
+    mentions_host.here = [researcher]
+    _counted(researcher)
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "@team-scribe and @researcher: both", ADA)
+    assert not read.elsewhere and read.known == [researcher]
+    relay.relay_mentions(live, "@team-scribe and @researcher: both", ADA, "m2", read=read)
+    while relay._TASKS:
+        await asyncio.gather(*list(relay._TASKS))
+    assert mentions_host.ran_here == [researcher["agent_uid"]]
+
+
 async def test_an_agent_that_is_away_is_refused_and_its_sessions_own_is_not_run(
     mentions_host: StandInHost,
 ) -> None:

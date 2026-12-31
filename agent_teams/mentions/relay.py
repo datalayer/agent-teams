@@ -243,11 +243,12 @@ async def addressed(live: Any, text: str, caller: Any) -> Addressed:
 
     S's own agent answers (``elsewhere`` false) a message that names nobody,
     that names S's own agent, alone or with others, that only says a plain
-    ``@word`` no agent is typed as, that anybody but a person posted, and
-    any message of a session a mention opened: each as it always did. Only a
-    message whose names are other agents' (one the poster may mention, or
-    an attached or invited agent that is away, refused in its sentence) is
-    for them alone. When who may be mentioned is not read, S's own agent
+    ``@word`` no agent is typed as, alone or beside other agents (it may be
+    its own name, not read), that anybody but a person posted, and any
+    message of a session a mention opened: each as it always did. Only a
+    message whose every name is another agent's (one the poster may mention,
+    or an attached or invited agent that is away, refused in its sentence)
+    is for them alone. When who may be mentioned is not read, S's own agent
     answers: nothing more runs than the poster asked.
 
     A text that names nobody, or S's own agent by its id or name, is
@@ -289,10 +290,13 @@ async def addressed(live: Any, text: str, caller: Any) -> Addressed:
         invited = []
     if any(name in own_listed for name in names):
         return Addressed(False, known, invited)
-    if mentions_of(text, known, own=live.agent_uid):
-        return Addressed(True, known, invited)
     away = _away(live, invited) - own - own_listed
-    return Addressed(any(name in away for name in names), known, invited)
+    others = {mention_key(agent["mention"]) for agent in known} | away
+    # A name nobody here is typed as may be S's own agent's, by a name not
+    # read: it answers, whoever else the message names.
+    if any(name not in others for name in names):
+        return Addressed(False, known, invited)
+    return Addressed(True, known, invited)
 
 
 def relay_mentions(
