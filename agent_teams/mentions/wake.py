@@ -30,11 +30,18 @@ A member that is woken needs rules a chat does not:
    due (`fire`): never once per missed occurrence.
 6. **A native agent that is away is not woken.** The wake-up waits
    (`WakeUp.missed`) and is handed over once at the agent's next wait, its
-   latest occurrence only.
-7. **A wake-up starts no agent.** When it comes while its member, an agent
-   the platform runs, is not running, the occurrence is lost and the
-   person it belongs to is told once (`contract.EVENT_WAKE_LOST`,
-   `WakeUp.lost`). A repeating one keeps its next occurrence.
+   latest occurrence only. The same holds for an occurrence whose turn
+   waited in line (session mode) and came while the agent was away: the
+   turn is refused at once, and the occurrence is kept while the wake-up
+   still exists.
+7. **A wake-up starts no agent, and no occurrence ends untold.** When it
+   comes while its member, an agent the platform runs, is not running,
+   the occurrence is lost and the person it belongs to is told once
+   (`contract.EVENT_WAKE_LOST`, `WakeUp.lost`). A repeating one keeps its
+   next occurrence. An occurrence of a native agent is lost, and told the
+   same way, when nothing is left to keep it with (the wake-up fired once
+   and its turn waited in line), and when it was handed over and its
+   agent was away again as that turn came.
 8. **In session mode its turn takes its place in the session's order**,
    like any other turn (`store.TeamStore.claim`): it never runs beside a
    turn that is running.
@@ -225,14 +232,15 @@ class WakeUp(BaseModel):
         Its next occurrence, in seconds since the epoch; 0 for one that has
         none left and waits to be handed over (``missed``).
     missed : float
-        For a native agent that was away when it came: the time its latest
-        occurrence was due, handed over once at the agent's next wait; 0
-        otherwise.
+        For a native agent that was away when it came, or when its turn in
+        line came: the time its latest occurrence was due, handed over
+        once at the agent's next wait; 0 otherwise.
     lost : float
-        For an agent the platform runs that was not running when it came:
-        the time the occurrence its person was told lost was due; 0 once an
-        occurrence woke its member. The person is told once, not once per
-        occurrence lost.
+        For an agent the platform runs that was not running when it came,
+        and for a native agent whose occurrence could not be kept or was
+        handed over and missed again: the time the occurrence its person
+        was told lost was due; 0 once an occurrence woke its member. The
+        person is told once, not once per occurrence lost.
     ends : float
         A repeating one: when it ends unless a person renews it; 0 for one
         that comes once.
@@ -610,7 +618,17 @@ class TeamScheduler(Protocol):
     """Where wake-ups are kept and found when due: the platform's scheduler. Reads are bounded."""
 
     def set(self, wake: WakeUp) -> Awaitable[None]:
-        """Keep a wake-up, or what changed of it (its next occurrence, its end)."""
+        """Keep a wake-up, or what changed of it (its next occurrence, its end).
+
+        Also what is kept for a native agent that is away (``missed``) and
+        that its person was told an occurrence lost (``lost``). Both are
+        written while a wake-up fires (`tools.wakes_due`) and outside it:
+        when a turn of the wake-up that waited in line did not run
+        (``missed`` set for a native agent that was away, ``lost``
+        otherwise), with nothing else of the wake-up changed. A wake-up
+        set with ``missed`` is among `missed` from then on, until it is
+        set again with ``missed`` 0 or ended.
+        """
         ...
 
     def get(self, wake_id: str) -> Awaitable[Optional[WakeUp]]:

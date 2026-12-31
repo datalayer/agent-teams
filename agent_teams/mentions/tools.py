@@ -58,10 +58,14 @@ due (`wakes_due`) and an item of the board that is ready for its assignee
 is: claimed once, with a turn's time, answered with ``team_reply``. A
 wake-up's turn holds no message of a person: it asks no other agent. For a
 native agent that is away, a wake-up and a ready item wait, and are handed
-over at its next wait. Nothing starts an agent: a wake-up that comes while
-its member, an agent the platform runs, is not running is lost, and the
-person it belongs to is told once a loss (`contract.EVENT_WAKE_LOST`):
-again only when the wake-up ran since.
+over at its next wait: also a wake-up whose turn waited in line and came
+while the agent was away, which is refused at once and kept while the
+wake-up still exists (`_not_run`). Nothing starts an agent: a wake-up that
+comes while its member, an agent the platform runs, is not running is
+lost, and the person it belongs to is told once a loss
+(`contract.EVENT_WAKE_LOST`): again only when the wake-up ran since. So is
+one of a native agent that nothing is left to keep with (it fired once),
+or that was handed over and missed again: no occurrence ends untold.
 
 **One turn at a time in session mode.** A shared session has one place,
 held by the turn that runs. Every turn takes its place in the session's
@@ -1867,18 +1871,40 @@ async def _lapsed(team: Team, record: SessionRecord, holder: str, caller: Option
 async def _not_run(team: Team, request: Request, member: Optional[Member], sentence: str) -> None:
     """Tell who has to know that a turn in line did not run when its turn came.
 
-    The sender of a message, alone. For a wake-up whose member, an agent
-    the platform runs, is not running: the person it belongs to, once a
-    loss, from what the turn itself holds (`Request.belongs_to`,
-    `Request.due`): a wake-up that fired once is gone by then. For a ready
-    item nobody: it stays ready, and is released when it is not taken in
-    time (`board.not_taken`).
+    The sender of a message, alone. For a ready item nobody: it stays
+    ready, and is released when it is not taken in time
+    (`board.not_taken`). For a wake-up, from what the turn itself holds
+    (`Request.belongs_to`, `Request.due`), since a wake-up that fired once
+    is gone by then:
+
+    - its member, a native agent, is away: the occurrence is kept for its
+      next wait while the wake-up still exists (`WakeUp.missed`, the
+      latest only), as one that came while it was away is. It is handed
+      over once: one that was handed over and whose member is away again
+      when that turn comes is lost;
+    - its member, an agent the platform runs, is not running, or nothing
+      is left to keep the occurrence with: it is lost, and the person it
+      belongs to is told once a loss.
+
+    Read and written only here, when a turn in line did not run: a turn
+    that runs asks the scheduler nothing.
     """
     kind, _, rest = request.sender.partition(":")
     if kind == "wake":
-        if member is None or member.reach == "attached" or not request.belongs_to:
+        if member is None or not request.belongs_to:
             return
         wake = await team.scheduler.get(rest) if team.scheduler is not None else None
+        if (
+            member.reach == "attached"
+            and wake is not None
+            and team.scheduler is not None
+            and request.message_id != _wake_message(rest, request.due, handed=True)
+        ):
+            # Away: refused at once, and kept for its next wait, the latest occurrence only.
+            if wake.missed < request.due:
+                await team.scheduler.set(wake.model_copy(update={"missed": request.due}))
+            team.presence.guard(request.session, request.to).something_waits()
+            return
         if wake is not None and wake.lost:
             # Its person was told of this loss already: an occurrence before this one.
             return
@@ -2936,6 +2962,17 @@ async def team_wake(team: Team, caller: Caller, said: WakeIn) -> WakeOut:
     return WakeOut(wake_ups=[_wake_line(wake) for wake in pending], ended=ended)
 
 
+def _wake_message(wake_id: str, due: float, *, handed: bool = False) -> str:
+    """The id of the message an occurrence of a wake-up is: the same each time it is told.
+
+    ``handed`` names the one more turn of an occurrence that was refused
+    in line while its member, a native agent, was away, and is handed over
+    at its next wait: a turn that was refused is never claimed again.
+    """
+    said = f"wake|{wake_id}|{int(due)}" + ("|handed" if handed else "")
+    return hashlib.sha256(said.encode()).hexdigest()[:32]
+
+
 async def _wake_turn(
     team: Team,
     record: SessionRecord,
@@ -2943,17 +2980,26 @@ async def _wake_turn(
     wake: WakeUp,
     due: float,
     caller: Optional[Caller],
+    *,
+    handed: bool = False,
 ) -> bool:
     """Hand a member the turn of a wake-up, as a message is handed: claimed once per occurrence.
 
     In session mode the turn takes its place in the session's order like
     any other: it waits in line while a turn runs, never beside it.
+
+    ``handed`` when the occurrence is handed over at the wait of a native
+    agent that was away. One claim for an occurrence that came while it
+    was away. One whose turn was claimed, waited in line and was refused
+    because the agent was away when it came answers that turn, refused:
+    it is then claimed once more under its own id (`_wake_message`), and
+    never a third time.
     """
-    message_id = hashlib.sha256(f"wake|{wake.id}|{int(due)}".encode()).hexdigest()[:32]
     text = f"Wake-up due {_iso(due)}: {wake.note}"
     now = team.now()
-    try:
-        request = await _deliver(
+
+    def claimed(message_id: str) -> Awaitable[Request]:
+        return _deliver(
             team,
             record,
             member,
@@ -2976,9 +3022,18 @@ async def _wake_turn(
             belongs_to=wake.person,
             caller=caller,
         )
+
+    try:
+        request = await claimed(_wake_message(wake.id, due))
+        if handed and request.state == "refused":
+            # Refused in line while its member was away, and kept since: handed over once.
+            request = await claimed(_wake_message(wake.id, due, handed=True))
+            if request.state == "refused":
+                return False
     except TeamRefused as refused:
         team.deliverer.refuse(record.address, wake.set_by, refused.sentence)
         return False
+    message_id = request.message_id
     if record.mode == SESSION_MODE and request.created >= now:
         # The note is written in the record, where every member reads why the turn ran.
         appended = await team.store.append_turn(
@@ -2996,7 +3051,9 @@ async def _wake_turn(
 async def _hand_missed(team: Team, caller: Caller, address: str, me: str) -> None:
     """Hand a native agent, once, the wake-ups that came while it was away: the latest only.
 
-    One keyed read of those it missed, and nothing more when it missed none.
+    One keyed read of those it missed, and nothing more when it missed
+    none. Each is one claim, and two for one whose turn was refused in
+    line while the agent was away (`_wake_turn`).
     """
     scheduler = _scheduler(team)
     missed = await scheduler.missed(address, me)
@@ -3008,7 +3065,7 @@ async def _hand_missed(team: Team, caller: Caller, address: str, me: str) -> Non
     if record is None or member is None:
         return
     for wake in missed:
-        await _wake_turn(team, record, member, wake, wake.missed, caller)
+        await _wake_turn(team, record, member, wake, wake.missed, caller, handed=True)
         if wake.due:
             await scheduler.set(wake.model_copy(update={"missed": 0.0}))
         else:
@@ -3044,6 +3101,8 @@ async def _wake(team: Team, wake: WakeUp, now: float) -> bool:
     latest occurrence for its next wait. An agent the platform runs that
     is not running loses the occurrence: the person the wake-up belongs to
     is told once a loss, and a repeating one keeps its next occurrence.
+    A turn that is claimed and waits in line is decided again when its
+    turn comes (`_not_run`).
     """
     scheduler = _scheduler(team)
     fired = fire(wake, now)
@@ -3108,7 +3167,10 @@ async def wakes_due(team: Team, limit: int = WAKE_DUE_ROWS) -> int:
     away is not woken: the wake-up waits for its next wait. An agent the
     platform runs that is not running loses the occurrence, and the person
     the wake-up belongs to is told once: nothing starts an agent. In
-    session mode the turn waits in line while another runs.
+    session mode the turn waits in line while another runs; a native agent
+    that is away when that turn comes is refused at once, and the
+    occurrence is kept for its next wait while the wake-up still exists,
+    and told lost to its person otherwise.
 
     Parameters
     ----------

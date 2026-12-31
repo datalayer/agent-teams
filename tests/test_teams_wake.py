@@ -928,3 +928,148 @@ async def test_a_wake_up_lost_again_after_it_ran_tells_its_person_again(wired: W
     assert not await tools._wake(wired.team, before, before.due)
     again = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
     assert {(e.id, e.cursor) for e in again} == {(e.id, e.cursor) for e in lost}
+
+
+# --- a native agent that is away when its turn in line comes --------------------------------------
+
+
+async def _in_line_for_a_native_agent(wired: Wired, when: str):  # type: ignore[no-untyped-def]
+    """A native agent, present, whose wake-up's turn waits in line behind the researcher's."""
+    world = wired.world
+    caller = native(S2, invite=invite(S2, expires="2033-01-01T00:00:00Z"))
+    await tools.team_join(wired.team, caller, JoinIn(session=S2))
+    out = await tools.team_wake(
+        wired.team,
+        person(),
+        WakeIn(session=S2, action="set", when=when, note="Pull.", member="@claude-code"),
+    )
+    world.clock.at += 590
+    running = await wired.working("@researcher", "m2", S2)
+    # Present: a wait of its own closed a moment ago.
+    assert (
+        await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    world.clock.at += 10
+    due = world.clock.at
+    assert await tools.wakes_due(wired.team) == 1
+    turn = await world.store.request(world.deliverer.events[-1].data["request_id"])
+    assert turn is not None and turn.in_line and turn.to == N
+    return caller, out.wake_ups[0].wake_id, running, due, turn
+
+
+async def test_a_native_agent_away_when_its_wake_up_s_turn_comes_is_handed_it_at_its_next_wait(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    caller, wake_id, running, due, turn = await _in_line_for_a_native_agent(wired, "every 10m")
+    # It goes away while its turn waits in line; the researcher answers, and its turn comes.
+    world.clock.at += ATTACHED_PRESENT_S + 1
+    await _answer(wired, running, R, S2)
+    refused_turn = await world.store.request(turn.id)
+    assert refused_turn is not None and refused_turn.state == "refused"
+    # Away is refused at once, and the occurrence is kept: nobody is told it is lost.
+    assert [e for e in world.deliverer.events if e.type == "team.wake_lost"] == []
+    held = await wired.scheduler.get(wake_id)
+    assert held is not None and (held.missed, held.due) == (due, due + 600)
+    # At its next wait it is handed the occurrence, once, as one it missed while away.
+    handed = (await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))).message
+    assert handed is not None and handed.by == "your wake-up"
+    assert (
+        handed.text == f"Wake-up due {datetime.fromtimestamp(due, timezone.utc).isoformat()}: Pull."
+    )
+    assert handed.request_id != turn.id
+    after = await wired.scheduler.get(wake_id)
+    assert after is not None and after.missed == 0.0
+    await tools.team_reply(
+        wired.team, caller, ReplyIn(session=S2, request_id=handed.request_id, text="Pulled.")
+    )
+    assert (
+        await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    assert [e for e in world.deliverer.events if e.type == "team.wake_lost"] == []
+
+
+async def test_a_wake_up_that_fired_once_is_told_lost_when_its_native_agent_was_away_as_its_turn_came(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    caller, wake_id, running, due, turn = await _in_line_for_a_native_agent(wired, "in 10m")
+    # It fired once: nothing is kept of it while its turn waits in line.
+    assert await wired.scheduler.get(wake_id) is None
+    world.clock.at += ATTACHED_PRESENT_S + 1
+    await _answer(wired, running, R, S2)
+    # Nothing is left to hand over: the person it belongs to is told, once.
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert [(e.id, e.person, e.to, e.data["member"]) for e in lost] == [
+        (f"team.wake_lost:{wake_id}:{int(due)}", "ann", "", N)
+    ]
+    assert (
+        await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    assert len([e for e in world.deliverer.events if e.type == "team.wake_lost"]) == 1
+
+
+async def test_an_occurrence_handed_over_and_missed_again_is_told_lost_once(wired: Wired) -> None:
+    world = wired.world
+    caller, wake_id, running, due, turn = await _in_line_for_a_native_agent(wired, "every 10m")
+    world.clock.at += ATTACHED_PRESENT_S + 1
+    await _answer(wired, running, R, S2)
+    # Back while another turn runs: the occurrence is handed over, and waits in line again.
+    running = await wired.working("@writer", "m3", S2)
+    assert (
+        await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    handed = await world.store.request(world.deliverer.events[-1].data["request_id"])
+    assert handed is not None and handed.in_line and handed.id != turn.id and handed.due == due
+    # Away again as that turn comes: an occurrence is handed over once, so it is lost, and said.
+    world.clock.at += ATTACHED_PRESENT_S + 1
+    await _answer(wired, running, W, S2)
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert [(e.id, e.person) for e in lost] == [(f"team.wake_lost:{wake_id}:{int(due)}", "ann")]
+    kept = await wired.scheduler.get(wake_id)
+    assert kept is not None and (kept.missed, kept.lost, kept.due) == (0.0, due, due + 600)
+    # Nothing of it is handed over again, and its person is not told again.
+    assert (
+        await tools.team_wait(wired.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    assert len([e for e in world.deliverer.events if e.type == "team.wake_lost"]) == 1
+
+
+async def test_a_wake_up_s_turn_that_runs_costs_no_call_more_than_a_message_s(wired: Wired) -> None:
+    world = wired.world
+    caller, wake_id, running, due, turn = await _in_line_for_a_native_agent(wired, "every 10m")
+    store, scheduler = Counted(world.store), Counted(wired.scheduler)
+    team = dataclasses.replace(wired.team, store=store, scheduler=scheduler)
+    # Present as its turn comes: the handover is the one of any turn in line, and the
+    # scheduler is asked nothing.
+    await tools.team_reply(team, agent(R), ReplyIn(session=S2, request_id=running, text="Done."))
+    assert store.calls == ["request", "mark", "session", "append_turn", "turn_after", "member"]
+    assert scheduler.calls == []
+    store.calls.clear()
+    handed = (await tools.team_wait(team, caller, WaitIn(session=S2, seconds=0))).message
+    assert handed is not None and handed.request_id == turn.id
+    assert store.calls == ["wait_for", "session"] and scheduler.calls == []
+
+
+async def test_what_was_missed_is_handed_over_in_one_claim_and_two_when_it_was_refused_in_line(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    caller, wake_id, running, due, turn = await _in_line_for_a_native_agent(wired, "every 10m")
+    world.clock.at += ATTACHED_PRESENT_S + 1
+    await _answer(wired, running, R, S2)
+    store, scheduler = Counted(world.store), Counted(wired.scheduler)
+    team = dataclasses.replace(wired.team, store=store, scheduler=scheduler)
+    # Refused in line while it was away: its first claim is known, the second is the handover.
+    handed = (await tools.team_wait(team, caller, WaitIn(session=S2, seconds=0))).message
+    assert handed is not None
+    assert store.calls.count("claim") == 2 and scheduler.calls == ["missed", "set"]
+    # One that came while it was away, and was never claimed, is one claim.
+    await tools.team_reply(
+        wired.team, caller, ReplyIn(session=S2, request_id=handed.request_id, text="Pulled.")
+    )
+    world.clock.at += 600
+    assert await tools.wakes_due(team) == 0
+    store.calls.clear(), scheduler.calls.clear()
+    assert (await tools.team_wait(team, caller, WaitIn(session=S2, seconds=0))).message is not None
+    assert store.calls.count("claim") == 1 and scheduler.calls == ["missed", "set"]
