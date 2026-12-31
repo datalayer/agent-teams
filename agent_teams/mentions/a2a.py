@@ -36,8 +36,8 @@ does not know where the keys are published (503).
 of its own the host opens from the token's claims
 (`host.Host.mention_turn`) with ``runs_on: {kind: session, address: S}``:
 the agent's level lets the poster in or refuses, the account the agent is
-run as pays, and nothing is relayed from that session
-(`contract.MAX_HOPS`). That session holds no sign-in of the poster: a tool
+run as pays, and nothing is relayed from that session: an agent asks another by
+the team tool `team_ask` alone (`mentions.tools`). That session holds no sign-in of the poster: a tool
 that acts in the poster's name is refused there. The message's
 ``contextId``, the session it last answered that poster in from S, is
 continued; one the runtime no longer holds is replaced by a new one. Each

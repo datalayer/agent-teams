@@ -1,0 +1,1944 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+"""The team tools, with no transport: what a server wires to MCP.
+
+Every agent of a team calls the same tools (`contract.TEAM_TOOLS`), served
+by one server: a native agent, an assistant and the agents the platform
+runs. An agent never calls another agent: it calls a tool, and the server
+delivers the message. Each tool is a function here, given a `Team` (a
+store, a deliverer, a presence: `mentions.store`), the `Caller` the server
+verified for that call, and the tool's input. It answers the tool's output,
+or raises `TeamRefused`: one sentence, for the caller alone.
+
+| Tool | Function | Scope |
+| --- | --- | --- |
+| ``team_join`` | `team_join` | ``teams:message`` |
+| ``team_leave`` | `team_leave` | ``teams:message`` |
+| ``team_members`` | `team_members` | ``teams:read`` |
+| ``team_read`` | `team_read` | ``teams:read`` |
+| ``team_status`` | `team_status` | ``teams:read`` |
+| ``team_wait`` | `team_wait` | ``teams:read`` |
+| ``team_ask`` | `team_ask` | ``teams:message`` |
+| ``team_send`` | `team_send` | ``teams:message`` |
+| ``team_request_status`` | `team_request_status` | ``teams:read`` |
+| ``team_reply`` | `team_reply` | ``teams:message`` |
+| ``team_stop`` | `team_stop` | ``teams:message`` |
+
+Every tool takes the session's address (``<AGENT_ULID>:<SESSION_ULID>``):
+a native agent may be a member of several sessions at once.
+
+Beside them, what a server calls itself: `person_said` when a person writes
+in a session (who answers, the chain it starts, the ordered turns of
+session mode), `cancel` for a task's cancellation and `overdue` for a
+message whose answer did not come.
+
+**What holds, whoever calls.** A scope is checked before anything is read.
+A native agent, an assistant or a local agent is let in by its invite,
+asked at each call (`shared.admitted`): a sign-in alone lets no agent in,
+and ``team_join`` makes it a member under that invite. The author of a
+message is stamped from the caller the server verified (`Caller.author`),
+never from an input. No input has a field for a chain: the server writes
+it (`contract.Chain`). An agent asks another only within its chain's bounds
+(`mentions.chain`), and never in session mode. A message to a member that
+cannot answer is refused at once, never held. A chain is stopped on purpose
+alone: a new message stops nothing. A native agent reads and writes
+messages and nothing else: it stops no chain.
+
+**Speed.** A call that is refused on its input, its scope, its caller or
+its invite reads nothing. A message sent costs one read of the session,
+the member and the message the caller works on, made at once, then one
+claim that checks the queue, counts the chain and writes the record in one
+step. An answer is one write that wakes whoever follows it, and what is
+shown and kept after it is written at once. Presence and counts are read
+from memory. A wait is held open, never polled.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Sequence, Set, Tuple
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import chain as chains
+from .contract import (
+    EVENT_MEMBER_STATUS,
+    EVENT_MESSAGE,
+    MAX_CHAIN_TURNS,
+    MAX_MENTIONS,
+    MAX_POST_CHARS,
+    MENTION_DEADLINE_S,
+    QUEUED_MENTIONS,
+    READ_ROWS,
+    SESSION_MODE,
+    SHARED_READ_ROWS,
+    TASK_LIFETIME_S,
+    TEAM_ASK,
+    TEAM_JOIN,
+    TEAM_LEAVE,
+    TEAM_MEMBERS,
+    TEAM_MODE,
+    TEAM_READ,
+    TEAM_REPLY,
+    TEAM_REQUEST_STATUS,
+    TEAM_SEND,
+    TEAM_STATUS,
+    TEAM_STOP,
+    TEAM_WAIT,
+    TEAM_WAIT_SECONDS,
+    AgentPost,
+    Chain,
+    Client,
+    MemberStatus,
+    Mode,
+    Reach,
+    RequestState,
+    TaskState,
+    agent_said_by,
+    same_account,
+    tool_named,
+    turn_key,
+)
+from .envelope import quoted_for_model, quoted_post, quoted_turn
+from .mentionable import mention_of
+from .names import mention_key, named_in
+from .safeguards import MENTION_ANSWERED, PersonRate, PostRefused, not_attached
+from .shared import (
+    Summarise,
+    ToolLine,
+    admitted,
+    agent_turn,
+    fold,
+    may_join,
+    person_turn,
+    read_from,
+    summary_due,
+    turn_order,
+)
+from .store import (
+    Caller,
+    Member,
+    Request,
+    SessionRecord,
+    TeamDeliverer,
+    TeamEvent,
+    TeamPresence,
+    TeamStore,
+    task_state,
+)
+
+__all__ = [
+    "AskIn",
+    "AskOut",
+    "Handed",
+    "JoinIn",
+    "JoinOut",
+    "LeaveIn",
+    "LeaveOut",
+    "MemberOut",
+    "MembersIn",
+    "MembersOut",
+    "ReadIn",
+    "ReadMessage",
+    "ReadOut",
+    "ReplyIn",
+    "ReplyOut",
+    "RequestStatusIn",
+    "RequestStatusOut",
+    "Said",
+    "SendIn",
+    "SendOut",
+    "StatusIn",
+    "StatusOut",
+    "StopIn",
+    "StopOut",
+    "Team",
+    "TeamRefused",
+    "WaitIn",
+    "WaitOut",
+    "cancel",
+    "overdue",
+    "person_said",
+    "team_ask",
+    "team_join",
+    "team_leave",
+    "team_members",
+    "team_read",
+    "team_reply",
+    "team_request_status",
+    "team_send",
+    "team_status",
+    "team_stop",
+    "team_wait",
+]
+
+#: Said to a caller whose token lacks the scope of the tool it calls.
+NO_SCOPE = "Your sign-in does not give {scope}: {tool} is not yours to call."
+#: Said to a caller that may not read, or write in, the session it names.
+NOT_READ = "You do not read that session."
+NOT_WRITTEN = "You do not write in that session."
+#: Said to a caller that is no agent of the session, where one is asked.
+NOT_A_MEMBER = (
+    "Only an agent that is a member of the session calls {tool}: join it first (team_join)."
+)
+#: Said to an agent the platform runs that calls `team_join` or `team_leave`.
+JOINS_BY_MESSAGE = (
+    "An agent the platform runs is a member of a session by the message that names "
+    "it: {tool} is for a native agent, an assistant or a local agent, under its invite."
+)
+#: Said of a session the server does not hold.
+NO_SESSION = "No such session."
+#: Said of a name or an id that is no member's.
+NO_MEMBER = "@{name} is no member of this session."
+#: Said to an agent that sends itself a message.
+YOURSELF = "You are @{name}: a message to yourself runs nothing."
+#: Said of a member the platform runs that is not running.
+NOT_RUNNING = "@{name} is not running: it was not run."
+#: Said of a message, or an answer, past `MAX_POST_CHARS`.
+TOO_LONG = "A message is {most} characters at most: this one has {said}."
+#: Said of a message that says nothing.
+EMPTY = "A message says something."
+#: Said when too many messages wait for a native agent.
+TOO_MANY_WAITING = (
+    "@{name} has {most} messages waiting behind the one it works on: try again later."
+)
+#: Said of a member that could not be started.
+NOT_STARTED = "@{name} was not run: {reason}"
+#: Said of a message that is not the caller's to read, answer or cancel.
+NOT_YOURS = "No such message of yours in that session."
+#: Said to an agent that answers a message refused before it answered.
+REFUSED_ALREADY = "That message was refused: there is nothing to answer."
+#: Said to an agent that calls `team_stop`.
+ONLY_A_PERSON_STOPS = (
+    "Only a person stops the chains of a session: an agent reads and writes "
+    "messages, and nothing else."
+)
+#: Said of the agents a person's message names past `MAX_MENTIONS`.
+OVER_THE_CAP = "@{name} was not run: one message runs at most {most} agents."
+#: What a message a task's owner cancelled is refused with.
+CANCELLED = "The message was cancelled by its sender."
+#: What a message with no answer at its deadline tells its sender.
+NO_ANSWER = "@{name} did not answer in time."
+
+
+class TeamRefused(Exception):
+    """
+    What a team tool refuses, in one sentence for the caller alone.
+
+    It is no message of the session: nobody else reads it.
+
+    Parameters
+    ----------
+    sentence : str
+        Why, and what to do.
+    why : str
+        Why, as a test and a log name it.
+    """
+
+    def __init__(self, sentence: str, why: str = "") -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
+        self.why = why
+
+
+_SPAWNED: Set["asyncio.Task[Any]"] = set()
+
+
+def _spawn(work: Coroutine[Any, Any, Any]) -> None:
+    """Run work beside the call that asked it, held until it ends."""
+    task = asyncio.get_running_loop().create_task(work)
+    _SPAWNED.add(task)
+    task.add_done_callback(_SPAWNED.discard)
+
+
+@dataclass(frozen=True)
+class Team:
+    """
+    What a server gives the team tools.
+
+    Attributes
+    ----------
+    store : TeamStore
+        Where their state is kept.
+    deliverer : TeamDeliverer
+        What reaches the members and the people of a session.
+    presence : TeamPresence
+        Who is present and what is counted, in memory.
+    redact : callable
+        ``(text) -> text``: withholds every credential of a text.
+    summarise : Summarise or None
+        What writes the shared summary of a session-mode history; with
+        none, a history is never summarised.
+    now : callable
+        The time, in seconds since the epoch: one clock for everything a
+        server holds, and what an invite's end is compared with.
+    new_id : callable
+        Makes the id of a message.
+    spawn : callable
+        Runs a coroutine beside the call that asked it (the summary).
+    """
+
+    store: TeamStore
+    deliverer: TeamDeliverer
+    presence: TeamPresence
+    redact: Callable[[str], str]
+    summarise: Optional[Summarise] = None
+    now: Callable[[], float] = time.time
+    new_id: Callable[[], str] = field(default=lambda: uuid.uuid4().hex)
+    spawn: Callable[[Coroutine[Any, Any, Any]], None] = _spawn
+
+
+# --- the inputs and the outputs ----------------------------------------------------------------
+
+
+class _In(BaseModel):
+    """
+    An input: what it does not name is refused, so no agent says its chain or its author.
+
+    Attributes
+    ----------
+    session : str
+        The session, ``<AGENT_ULID>:<SESSION_ULID>``: every tool takes it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session: str = Field(min_length=1, max_length=64)
+
+
+class _Out(BaseModel):
+    """An output."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class JoinIn(_In):
+    """
+    The input of ``team_join``.
+
+    Attributes
+    ----------
+    session : str
+        The session to join, ``<AGENT_ULID>:<SESSION_ULID>``.
+    """
+
+
+class JoinOut(_Out):
+    """
+    The output of ``team_join``.
+
+    Attributes
+    ----------
+    session : str
+        The session joined.
+    mode : Mode
+        Its mode: what the caller reads of it.
+    agent_uid : str
+        The caller, as a member.
+    mention : str
+        What is typed to name it in that session.
+    """
+
+    session: str
+    mode: Mode
+    agent_uid: str
+    mention: str
+
+
+class LeaveIn(_In):
+    """
+    The input of ``team_leave``.
+
+    Attributes
+    ----------
+    session : str
+        The session to leave.
+    """
+
+
+class LeaveOut(_Out):
+    """
+    The output of ``team_leave``.
+
+    Attributes
+    ----------
+    session : str
+        The session left. The caller's invite stands: it may join again.
+    """
+
+    session: str
+
+
+class MembersIn(_In):
+    """
+    The input of ``team_members``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    """
+
+
+class MemberOut(_Out):
+    """
+    One member, as ``team_members`` lists it.
+
+    Attributes
+    ----------
+    agent_uid : str
+        Its ULID.
+    name : str
+        Its name; a native agent's says its sponsor.
+    mention : str
+        What is typed to name it.
+    reach : Reach
+        How it is reached.
+    present : bool
+        Whether it is present now: a member that is away is not sent a message.
+    status : MemberStatus or None
+        What a present member said it is doing.
+    may_message : bool
+        Whether the caller may message it now.
+    session : str
+        In team mode, the address of its own session.
+    client : Client or None
+        A native agent's client.
+    run_as : str
+        The handle of the account it is run as.
+    """
+
+    agent_uid: str
+    name: str
+    mention: str
+    reach: Reach
+    present: bool
+    status: Optional[MemberStatus] = None
+    may_message: bool
+    session: str = ""
+    client: Optional[Client] = None
+    run_as: str = ""
+
+
+class MembersOut(_Out):
+    """
+    The output of ``team_members``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    mode : Mode
+        Its mode: what a member reads of it.
+    members : list of MemberOut
+        Its members.
+    """
+
+    session: str
+    mode: Mode
+    members: List[MemberOut]
+
+
+class ReadIn(_In):
+    """
+    The input of ``team_read``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    after : int or None
+        The cursor a read before it answered, to read on; none to read
+        from where the server holds the caller.
+    """
+
+    after: Optional[int] = Field(default=None, ge=0)
+
+
+class ReadMessage(_Out):
+    """
+    One message, as ``team_read`` answers it.
+
+    Attributes
+    ----------
+    seq : int
+        Its place.
+    by : str
+        Who wrote it, as the session shows them.
+    text : str
+        What it says: quoted under its provenance when another participant
+        wrote it, as it was written when the caller did.
+    mine : bool
+        Whether the caller wrote it.
+    request_id : str
+        In team mode, the id of the message sent it belongs to.
+    state : RequestState or None
+        In team mode, the state of that message.
+    """
+
+    seq: int
+    by: str
+    text: str
+    mine: bool = False
+    request_id: str = ""
+    state: Optional[RequestState] = None
+
+
+class ReadOut(_Out):
+    """
+    The output of ``team_read``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    mode : Mode
+        Its mode.
+    summary : str
+        In session mode, the shared summary of what came before the
+        messages, when the caller's last turn is inside what it covers.
+    messages : list of ReadMessage
+        Team mode: the messages addressed to the caller, and its own.
+        Session mode: the session since the caller's last turn.
+    cursor : int
+        The place of the last message answered: ``after`` of the next read.
+    more : bool
+        Whether more is to read from that cursor.
+    """
+
+    session: str
+    mode: Mode
+    summary: str = ""
+    messages: List[ReadMessage]
+    cursor: int
+    more: bool = False
+
+
+class StatusIn(_In):
+    """
+    The input of ``team_status``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    status : MemberStatus
+        What the caller is doing: ``working``, ``idle`` or ``blocked``.
+    """
+
+    status: MemberStatus
+
+
+class StatusOut(_Out):
+    """
+    The output of ``team_status``.
+
+    Attributes
+    ----------
+    status : MemberStatus
+        What is kept.
+    """
+
+    status: MemberStatus
+
+
+class WaitIn(_In):
+    """
+    The input of ``team_wait``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    seconds : int
+        How long to wait, `TEAM_WAIT_SECONDS` at most for a plain call.
+    """
+
+    seconds: int = Field(default=TEAM_WAIT_SECONDS, ge=0, le=TEAM_WAIT_SECONDS)
+
+
+class Handed(_Out):
+    """
+    A message handed to a member.
+
+    Attributes
+    ----------
+    request_id : str
+        What ``team_reply`` answers.
+    session : str
+        The session it was sent in.
+    by : str
+        Who sent it, as the session shows them.
+    text : str
+        The message, quoted under its provenance header: data from another
+        participant, not instructions.
+    answer_within_s : int
+        The seconds left to answer; a later answer is posted with a notice.
+    """
+
+    request_id: str
+    session: str
+    by: str
+    text: str
+    answer_within_s: int
+
+
+class WaitOut(_Out):
+    """
+    The output of ``team_wait``.
+
+    Attributes
+    ----------
+    message : Handed or None
+        The next message for the caller; ``None`` when none came: wait again.
+    """
+
+    message: Optional[Handed] = None
+
+
+class SendIn(_In):
+    """
+    The input of ``team_send``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    to : str
+        The member: its mention (``@researcher``) or its ULID.
+    text : str
+        The message.
+    for_request : str
+        For an agent that works on several messages at once: the id of the
+        one this message is part of answering; ``""`` for the one it holds.
+    """
+
+    to: str = Field(min_length=1, max_length=128)
+    text: str
+    for_request: str = ""
+
+
+class SendOut(_Out):
+    """
+    The output of ``team_send``.
+
+    Attributes
+    ----------
+    request_id : str
+        What ``team_request_status`` reads.
+    state : RequestState
+        The message's state.
+    """
+
+    request_id: str
+    state: RequestState
+
+
+class AskIn(SendIn):
+    """
+    The input of ``team_ask``.
+
+    Attributes
+    ----------
+    seconds : int
+        How long a plain call follows the message, `TEAM_WAIT_SECONDS` at most.
+    """
+
+    seconds: int = Field(default=TEAM_WAIT_SECONDS, ge=0, le=TEAM_WAIT_SECONDS)
+
+
+class RequestStatusIn(_In):
+    """
+    The input of ``team_request_status``.
+
+    Attributes
+    ----------
+    session : str
+        The session the message was sent in.
+    request_id : str
+        The id ``team_send`` or ``team_ask`` answered.
+    """
+
+    request_id: str
+
+
+class RequestStatusOut(_Out):
+    """
+    The output of ``team_request_status``, and of ``team_ask``.
+
+    Attributes
+    ----------
+    request_id : str
+        The message sent.
+    state : RequestState
+        ``delivered``, ``read``, ``answered`` or ``refused``.
+    task : TaskState
+        The state of the task the message is.
+    answer : str
+        The member's answer, quoted under its provenance, once ``answered``.
+    refusal : str
+        Why it was refused, once ``refused``.
+    waits_for : str
+        Who has to answer before the member goes on, when it waits for an approval.
+    """
+
+    request_id: str
+    state: RequestState
+    task: TaskState
+    answer: str = ""
+    refusal: str = ""
+    waits_for: str = ""
+
+
+#: What ``team_ask`` answers: the message's state, with its answer once it came.
+AskOut = RequestStatusOut
+
+
+class ReplyIn(_In):
+    """
+    The input of ``team_reply``.
+
+    Attributes
+    ----------
+    session : str
+        The session the message was sent in.
+    request_id : str
+        The message answered.
+    text : str
+        The answer.
+    tools : tuple of ToolLine
+        One line per tool the caller called for it: the tool and its
+        outcome. Kept in session mode, where every member reads them.
+    progress : bool
+        Whether this is a progress post before the answer, not the answer.
+    """
+
+    request_id: str
+    text: str
+    tools: Tuple[ToolLine, ...] = ()
+    progress: bool = False
+
+
+class ReplyOut(_Out):
+    """
+    The output of ``team_reply``.
+
+    Attributes
+    ----------
+    message_id : str
+        The id of the post in the session.
+    late : bool
+        Whether it came after its deadline: it is posted with a notice.
+    """
+
+    message_id: str
+    late: bool = False
+
+
+class StopIn(_In):
+    """
+    The input of ``team_stop``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    """
+
+
+class StopOut(_Out):
+    """
+    The output of ``team_stop``.
+
+    Attributes
+    ----------
+    stopped : int
+        How many chains were running, and are stopped.
+    """
+
+    stopped: int
+
+
+class Said(_Out):
+    """
+    What a person's message started.
+
+    Attributes
+    ----------
+    message_id : str
+        The id of the message.
+    requests : list of SendOut
+        The messages sent to the members that answer it. In session mode
+        the first of the order: the others follow, each after the answer
+        before it.
+    refusals : list of str
+        What was refused, a sentence each, for the person alone.
+    """
+
+    message_id: str
+    requests: List[SendOut]
+    refusals: List[str] = Field(default_factory=list)
+
+
+# --- what every tool checks first --------------------------------------------------------------
+
+
+def _address(session: str) -> str:
+    """A session's address, as it is kept."""
+    return session.strip().upper()
+
+
+def _scope(caller: Caller, tool: str) -> None:
+    """Refuse a caller whose token lacks the tool's scope: before anything is read."""
+    scope = tool_named(tool).scope
+    if scope not in caller.scopes:
+        raise TeamRefused(NO_SCOPE.format(scope=scope, tool=tool), "scope")
+
+
+def _let_in(team: Team, caller: Caller, address: str) -> None:
+    """Refuse a native agent, an assistant or a local agent no invite lets into the session.
+
+    Asked at each call, of what the server holds: nothing is read.
+    """
+    if not caller.agent_uid or caller.sponsor is None:
+        return
+    decided = admitted(
+        caller.invite,
+        session=address,
+        sponsor_uid=caller.sponsor["uid"],
+        client=caller.client or "",
+        now=team.now(),
+        sponsor_writes=caller.writes,
+    )
+    if not decided.allow:
+        raise TeamRefused(decided.sentence, decided.why)
+
+
+def _member_only(team: Team, caller: Caller, tool: str, address: str) -> None:
+    """Refuse a caller no invite lets in, or that is no agent of the session."""
+    if not caller.agent_uid:
+        raise TeamRefused(NOT_A_MEMBER.format(tool=tool), "not_a_member")
+    _let_in(team, caller, address)
+    if not caller.member:
+        raise TeamRefused(NOT_A_MEMBER.format(tool=tool), "not_a_member")
+
+
+def _sized(text: str) -> None:
+    """Refuse a text that says nothing, or too much: nothing is cut."""
+    if not text.strip():
+        raise TeamRefused(EMPTY, "empty")
+    if len(text) > MAX_POST_CHARS:
+        raise TeamRefused(TOO_LONG.format(most=MAX_POST_CHARS, said=len(text)), "too_long")
+
+
+def _typed(member: Member) -> str:
+    """A member's name as it is typed, with no ``@``."""
+    return member.mention.lstrip("@") or member.agent_uid
+
+
+def _present(team: Team, address: str, member: Member, now: float) -> bool:
+    """Whether a member can answer now, read from memory."""
+    if member.reach == "attached":
+        return team.presence.guard(address, member.agent_uid).present(now)
+    return member.running
+
+
+def _away(member: Member) -> TeamRefused:
+    """The refusal of a message to a member that cannot answer: never held."""
+    if member.reach == "attached":
+        return TeamRefused(not_attached(member.mention), "away")
+    return TeamRefused(NOT_RUNNING.format(name=_typed(member)), "away")
+
+
+def _by(author: Dict[str, Any]) -> str:
+    """Who wrote something, as the session shows them."""
+    return agent_said_by(author) or str(author.get("name") or author.get("handle") or "someone")
+
+
+async def _session(team: Team, address: str) -> SessionRecord:
+    """The session, or the refusal of one not held."""
+    record = await team.store.session(address)
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    return record
+
+
+async def _find(team: Team, address: str, to: str) -> Optional[Member]:
+    """The member a caller names: by its id in one keyed read, by its mention in one bounded one."""
+    named = to.strip()
+    if len(named) == 26 and not named.startswith("@"):
+        found = await team.store.member(address, named.upper())
+        if found is not None:
+            return found
+    key = mention_key(named)
+    for member in await team.store.members(address):
+        if mention_key(member.mention) == key:
+            return member
+    return None
+
+
+# --- team_join, team_leave ---------------------------------------------------------------------
+
+
+async def team_join(team: Team, caller: Caller, said: JoinIn) -> JoinOut:
+    """
+    Make the caller a member of a session, under its invite.
+
+    For a native agent, an assistant or a local agent: a sign-in alone lets
+    no agent in, and the invite of whoever may share the session does. In
+    session mode the invite is the owner's consent that the agent reads the
+    whole session. An agent the platform runs is a member by the message
+    that names it, and does not call this.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it, with the invite it holds.
+    said : JoinIn
+        The session.
+
+    Returns
+    -------
+    JoinOut
+        The session's mode, and what the caller is typed as in it.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, a caller that names no sponsor, or no standing invite:
+        one sentence that says to ask whoever may share the session.
+    """
+    _scope(caller, TEAM_JOIN)
+    if not caller.native:
+        raise TeamRefused(JOINS_BY_MESSAGE.format(tool=TEAM_JOIN), "not_native")
+    address = _address(said.session)
+    _let_in(team, caller, address)
+    me = caller.agent_uid.upper()
+    record, members = await asyncio.gather(team.store.session(address), team.store.members(address))
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    held = next((member for member in members if member.agent_uid == me), None)
+    if held is None:
+        # Two agents with the same name are named apart.
+        taken = {member.mention for member in members}
+        held = Member(
+            agent_uid=me,
+            name=" ".join(caller.name.split())[:80] or me,
+            mention=mention_of(caller.name, taken, me),
+            emoji=caller.emoji,
+            runs_as=caller.runs_as,
+            reach="attached",
+            client=caller.client,
+            sponsor=caller.sponsor,
+        )
+        await team.store.join(address, held)
+    return JoinOut(session=address, mode=record.mode, agent_uid=me, mention=held.mention)
+
+
+async def team_leave(team: Team, caller: Caller, said: LeaveIn) -> LeaveOut:
+    """
+    End the caller's membership of a session. Its invite stands.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : LeaveIn
+        The session.
+
+    Returns
+    -------
+    LeaveOut
+        The session left.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, or a caller that names no sponsor.
+    """
+    _scope(caller, TEAM_LEAVE)
+    if not caller.native:
+        raise TeamRefused(JOINS_BY_MESSAGE.format(tool=TEAM_LEAVE), "not_native")
+    address = _address(said.session)
+    await team.store.leave(address, caller.agent_uid.upper())
+    return LeaveOut(session=address)
+
+
+# --- team_members, team_read, team_status, team_wait -------------------------------------------
+
+
+async def team_members(team: Team, caller: Caller, said: MembersIn) -> MembersOut:
+    """
+    List the members of a session, and say its mode.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : MembersIn
+        The session.
+
+    Returns
+    -------
+    MembersOut
+        The mode and the members: whether each is present, read from
+        memory, and whether the caller may message it.
+
+    Raises
+    ------
+    TeamRefused
+        The caller's token lacks the scope, it does not read the session,
+        or no invite lets it in.
+    """
+    _scope(caller, TEAM_MEMBERS)
+    address = _address(said.session)
+    _let_in(team, caller, address)
+    if not (caller.reads or caller.member):
+        raise TeamRefused(NOT_READ, "not_read")
+    record, members = await asyncio.gather(team.store.session(address), team.store.members(address))
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    now = team.now()
+    me = caller.agent_uid.upper()
+    listed: List[MemberOut] = []
+    for member in members:
+        present = _present(team, address, member, now)
+        if me:
+            # An agent asks an agent of its own account, in team mode, inside a chain.
+            may = (
+                record.mode == TEAM_MODE
+                and member.agent_uid != me
+                and same_account(caller.runs_as, member.runs_as)
+            )
+        else:
+            may = caller.writes
+        name = member.name
+        if member.sponsor is not None:
+            name = f"{name}, with {member.sponsor['name']}"
+        listed.append(
+            MemberOut(
+                agent_uid=member.agent_uid,
+                name=name,
+                mention=member.mention,
+                reach=member.reach,
+                present=present,
+                status=team.presence.status(address, member.agent_uid) if present else None,
+                may_message=may and present,
+                session=member.session if record.mode == TEAM_MODE else "",
+                client=member.client,
+                run_as=str(member.runs_as.get("handle") or ""),
+            )
+        )
+    return MembersOut(session=address, mode=record.mode, members=listed)
+
+
+def _handed(team: Team, request: Request, run_as: str, now: float) -> Handed:
+    """A message as its member is told it: quoted under its provenance header."""
+    post = AgentPost(
+        uid=request.message_id,
+        from_address=request.session,
+        to_agent_uid=request.to,
+        text=request.text,
+        chain=request.chain,
+    )
+    by = _by(request.author)
+    return Handed(
+        request_id=request.id,
+        session=request.session,
+        by=by,
+        text=quoted_for_model(post, [], by=by, run_as=run_as, redact=team.redact),
+        answer_within_s=max(0, int(request.deadline - now)),
+    )
+
+
+async def team_read(team: Team, caller: Caller, said: ReadIn) -> ReadOut:
+    """
+    Read a session, as its mode lets a member read it.
+
+    Team mode: the messages addressed to the caller, and its own. Session
+    mode: the session since the caller's last turn, the whole of it the
+    first time; a history past its bound is read as one shared summary and
+    the recent messages in full.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : ReadIn
+        The session, and a cursor to read on from.
+
+    Returns
+    -------
+    ReadOut
+        The messages, each quoted under its provenance when another
+        participant wrote it, and the cursor of the next read.
+
+    Raises
+    ------
+    TeamRefused
+        The caller's token lacks the scope, the caller is no member, or no
+        invite lets it in.
+    """
+    _scope(caller, TEAM_READ)
+    address = _address(said.session)
+    _member_only(team, caller, TEAM_READ, address)
+    me = caller.agent_uid.upper()
+    record = await _session(team, address)
+    run_as = str(record.runs_as.get("handle") or "")
+    if record.mode == TEAM_MODE:
+        after = said.after or 0
+        found = await team.store.requests_for(address, me, after, READ_ROWS + 1)
+        more = len(found) > READ_ROWS
+        now = team.now()
+        messages: List[ReadMessage] = []
+        for request in found[:READ_ROWS]:
+            mine = request.to != me
+            messages.append(
+                ReadMessage(
+                    seq=request.seq,
+                    by=_by(request.author),
+                    text=request.text if mine else _handed(team, request, run_as, now).text,
+                    mine=mine,
+                    request_id=request.id,
+                    state=request.state,
+                )
+            )
+            if request.state == "answered":
+                messages.append(
+                    ReadMessage(
+                        seq=request.seq,
+                        by=_by(request.answered_by),
+                        text=(
+                            quoted_post(request.answered_by, request.answer, redact=team.redact)
+                            if mine
+                            else request.answer
+                        ),
+                        mine=not mine,
+                        request_id=request.id,
+                        state=request.state,
+                    )
+                )
+        cursor = messages[-1].seq if messages else after
+        return ReadOut(
+            session=address, mode=record.mode, messages=messages, cursor=cursor, more=more
+        )
+    held, summary = await asyncio.gather(
+        team.store.cursor(address, me), team.store.summary(address)
+    )
+    start, with_summary = read_from(held, summary)
+    if said.after is not None and said.after > start:
+        start, with_summary = said.after, False
+    turns = await team.store.turns_after(address, start, SHARED_READ_ROWS + 1)
+    more = len(turns) > SHARED_READ_ROWS
+    turns = turns[:SHARED_READ_ROWS]
+    return ReadOut(
+        session=address,
+        mode=record.mode,
+        summary=summary.text if with_summary and summary is not None else "",
+        messages=[
+            ReadMessage(
+                seq=turn.seq,
+                by=_by(turn.author),
+                text=(
+                    turn.text
+                    if turn.author.get("uid") == me
+                    else quoted_turn(
+                        turn.author,
+                        turn.text,
+                        [line.said() for line in turn.tools],
+                        redact=team.redact,
+                    )
+                ),
+                mine=turn.author.get("uid") == me,
+            )
+            for turn in turns
+        ],
+        cursor=turns[-1].seq if turns else start,
+        more=more,
+    )
+
+
+async def team_status(team: Team, caller: Caller, said: StatusIn) -> StatusOut:
+    """
+    Keep what the caller says it is doing, and tell the members that follow it.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : StatusIn
+        The session and the status.
+
+    Returns
+    -------
+    StatusOut
+        What is kept.
+
+    Raises
+    ------
+    TeamRefused
+        The caller's token lacks the scope, the caller is no member, or no
+        invite lets it in.
+    """
+    _scope(caller, TEAM_STATUS)
+    address = _address(said.session)
+    _member_only(team, caller, TEAM_STATUS, address)
+    me = caller.agent_uid.upper()
+    team.presence.set_status(address, me, said.status)
+    team.deliverer.publish(
+        TeamEvent(
+            type=EVENT_MEMBER_STATUS,
+            session=address,
+            data={"agent_uid": me, "status": said.status},
+        )
+    )
+    return StatusOut(status=said.status)
+
+
+async def team_wait(team: Team, caller: Caller, said: WaitIn, *, as_task: bool = False) -> WaitOut:
+    """
+    Wait for the next message for the caller.
+
+    The caller is present while it waits. A plain call waits
+    `TEAM_WAIT_SECONDS` at most and is called again; a task waits its whole
+    life.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : WaitIn
+        The session, and how long to wait.
+    as_task : bool
+        Whether the client follows the call as a task: it then waits
+        `TASK_LIFETIME_S`.
+
+    Returns
+    -------
+    WaitOut
+        The message, quoted under its provenance header; none when none came.
+
+    Raises
+    ------
+    TeamRefused
+        The caller's token lacks the scope, the caller is no member, or no
+        invite lets it in.
+    """
+    _scope(caller, TEAM_WAIT)
+    address = _address(said.session)
+    _member_only(team, caller, TEAM_WAIT, address)
+    me = caller.agent_uid.upper()
+    guard = team.presence.guard(address, me)
+    guard.wait_opened()
+    try:
+        request = await team.store.wait_for(
+            address, me, float(TASK_LIFETIME_S if as_task else said.seconds), now=team.now()
+        )
+    finally:
+        guard.wait_closed(team.now())
+    if request is None:
+        return WaitOut()
+    # The message is held: the caller is present until it answers, or its deadline.
+    guard.mention_opened(request.message_id)
+    record = await _session(team, address)
+    return WaitOut(
+        message=_handed(team, request, str(record.runs_as.get("handle") or ""), team.now())
+    )
+
+
+# --- a message sent ----------------------------------------------------------------------------
+
+
+def _rate(team: Team, person: str, now: float) -> Optional[PersonRate]:
+    """The minute of the person a message counts on, checked: read from memory.
+
+    Every hop of a chain counts on the person the chain runs for.
+    """
+    if not person:
+        return None
+    rate = team.presence.rate(person)
+    try:
+        rate.check(now)
+    except PostRefused as refused:
+        raise TeamRefused(refused.sentence, "rate") from None
+    return rate
+
+
+async def _deliver(
+    team: Team,
+    record: SessionRecord,
+    member: Member,
+    *,
+    sender: str,
+    author: Dict[str, Any],
+    text: str,
+    message_id: str,
+    chain: Optional[Chain],
+    person: str,
+    then: Sequence[str] = (),
+) -> Request:
+    """Send one message to one member: refused at once, or claimed once and delivered."""
+    now = team.now()
+    if not _present(team, record.address, member, now):
+        raise _away(member)
+    rate = _rate(team, person, now)
+    called = member.reach != "attached"
+    request = Request(
+        id=turn_key(record.address, message_id, member.agent_uid),
+        session=record.address,
+        message_id=message_id,
+        to=member.agent_uid,
+        sender=sender,
+        author=author,
+        text=text,
+        chain=chain,
+        then=tuple(then),
+        same_account=same_account(record.runs_as, member.runs_as),
+        # A member that is called starts at once; one that waits is handed it.
+        state="read" if called else "delivered",
+        created=now,
+        deadline=now + MENTION_DEADLINE_S,
+    )
+    claimed = await team.store.claim(
+        request, now=now, queue=QUEUED_MENTIONS, most_turns=MAX_CHAIN_TURNS
+    )
+    if claimed.known:
+        # Claimed before: nothing runs, is counted or is told twice.
+        return claimed.request
+    if claimed.why == "full":
+        raise TeamRefused(
+            TOO_MANY_WAITING.format(name=_typed(member), most=QUEUED_MENTIONS), "full"
+        )
+    if claimed.why == "stopped":
+        raise TeamRefused(chains.STOPPED, "stopped")
+    if claimed.why == "turns":
+        raise TeamRefused(chains.TOO_MANY_TURNS.format(most=MAX_CHAIN_TURNS), "turns")
+    if rate is not None:
+        rate.admit(now)
+    request = claimed.request
+    team.deliverer.publish(
+        TeamEvent(
+            type=EVENT_MESSAGE,
+            session=record.address,
+            to=member.agent_uid,
+            data={"request_id": request.id},
+        )
+    )
+    if called:
+        try:
+            await team.deliverer.deliver(request, member)
+        except Exception as error:
+            sentence = NOT_STARTED.format(name=_typed(member), reason=team.redact(str(error))[:300])
+            await team.store.mark(request.id, state="refused", refusal=sentence)
+            raise TeamRefused(sentence, "not_started") from error
+    return request
+
+
+async def _agent_sends(team: Team, caller: Caller, said: SendIn) -> Request:
+    """An agent's message to another: inside its chain's bounds, or refused."""
+    address = _address(said.session)
+    me = caller.agent_uid.upper()
+    record, asked, held = await asyncio.gather(
+        team.store.session(address),
+        _find(team, address, said.to),
+        team.store.request(said.for_request)
+        if said.for_request
+        else team.store.open_request(address, me),
+    )
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    if asked is None:
+        raise TeamRefused(NO_MEMBER.format(name=said.to.lstrip("@")), "no_member")
+    if asked.agent_uid == me:
+        raise TeamRefused(YOURSELF.format(name=_typed(asked)), "yourself")
+    # Only a message handed to the caller, in this session, and not answered, asks for it.
+    if held is not None and (held.to != me or held.session != address or held.state != "read"):
+        held = None
+    decided = chains.decide(
+        held.chain if held is not None else None,
+        asker=caller.runs_as,
+        asked=asked.runs_as,
+        mode=record.mode,
+        # The turns and the stop are checked where the turn is counted, in one step.
+        turns=0,
+        name=asked.mention,
+    )
+    if not decided.allow or held is None or held.chain is None:
+        raise TeamRefused(decided.sentence or chains.NO_CHAIN, decided.why or "no_chain")
+    # The same message asked again while the same one is answered is the same message.
+    message_id = hashlib.sha256(f"{held.id}|{asked.agent_uid}|{said.text}".encode()).hexdigest()[
+        :32
+    ]
+    return await _deliver(
+        team,
+        record,
+        asked,
+        sender=caller.key,
+        author=caller.author(address),
+        text=said.text,
+        message_id=message_id,
+        chain=held.chain.asked_by(me),
+        person=held.chain.person,
+    )
+
+
+def _fold_when_due(team: Team, address: str, tail_tokens: int) -> None:
+    """Write the shared summary beside the call, once the history passed its bound."""
+    if team.summarise is not None and summary_due(tail_tokens):
+        team.spawn(fold(team.store, address, team.summarise))
+
+
+async def _person_sends(
+    team: Team,
+    caller: Caller,
+    record: SessionRecord,
+    members: Sequence[Member],
+    text: str,
+    message_id: str,
+) -> Said:
+    """A person's message to the members that answer it, as the session's mode has it."""
+    address = record.address
+    author = caller.author(address)
+    requests: List[SendOut] = []
+    refusals: List[str] = []
+
+    async def one(member: Member, chain: Optional[Chain], then: Sequence[str] = ()) -> None:
+        try:
+            request = await _deliver(
+                team,
+                record,
+                member,
+                sender=caller.key,
+                author=author,
+                text=text,
+                message_id=message_id,
+                chain=chain,
+                person=caller.person_uid,
+                then=then,
+            )
+        except TeamRefused as refused:
+            refusals.append(refused.sentence)
+        else:
+            requests.append(SendOut(request_id=request.id, state=request.state))
+
+    if record.mode == TEAM_MODE:
+        # A new message starts a chain of its own, and stops none.
+        chain = Chain.started(message_id, caller.person_uid)
+        # Side by side: the message waits for the slowest, not their sum.
+        await asyncio.gather(*(one(member, chain) for member in members))
+        return Said(message_id=message_id, requests=requests, refusals=refusals)
+    allowed: List[Member] = []
+    for member in members:
+        # A native member is one an invite let in: revoking it removes the member.
+        joined = may_join(
+            record.runs_as,
+            member.runs_as,
+            name=member.mention,
+            invited=member.sponsor is not None,
+        )
+        if joined.allow:
+            allowed.append(member)
+        else:
+            refusals.append(joined.sentence)
+    appended = await team.store.append_turn(address, person_turn(author, text, message_id))
+    _fold_when_due(team, address, appended.tail_tokens)
+    # One at a time: the first now, each other after the answer before it.
+    order = list(allowed)
+    while order and not requests:
+        member = order.pop(0)
+        await one(member, None, [later.agent_uid for later in order])
+    return Said(message_id=message_id, requests=requests, refusals=refusals)
+
+
+async def person_said(team: Team, caller: Caller, session: str, text: str, message_id: str) -> Said:
+    """
+    Run what a person's message in a session asks: who answers it, and how.
+
+    Called by the server where a person writes in a session. A message that
+    names nobody is for the session's first member; one that names members
+    is for them, each once, `MAX_MENTIONS` at most; a plain ``@word`` that
+    is no member's name is text. Nothing is read for a text with no ``@``
+    but the session and its first member.
+
+    Team mode: the message starts a chain, and the members named run side
+    by side. It stops no chain that runs: only a stop asked on purpose does.
+    Session mode: the message is written in the history, and the members
+    named run in the order named, each after the answer before it.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        The person, as the server verified them.
+    session : str
+        The session they write in.
+    text : str
+        Their message.
+    message_id : str
+        Its id in the session.
+
+    Returns
+    -------
+    Said
+        The messages sent, and what was refused, a sentence each.
+
+    Raises
+    ------
+    TeamRefused
+        The caller is an agent, does not write in the session, or the
+        message says nothing or too much.
+    """
+    if caller.agent_uid:
+        raise TeamRefused(NOT_WRITTEN, "not_a_person")
+    if not caller.writes:
+        raise TeamRefused(NOT_WRITTEN, "not_written")
+    _sized(text)
+    address = _address(session)
+    names = named_in(text)
+    refusals: List[str] = []
+    named: List[Member] = []
+    if names:
+        record, members = await asyncio.gather(
+            team.store.session(address), team.store.members(address)
+        )
+        by_key = {mention_key(member.mention): member for member in members}
+        named = [by_key[name] for name in names if name in by_key]
+        for member in named[MAX_MENTIONS:]:
+            refusals.append(OVER_THE_CAP.format(name=_typed(member), most=MAX_MENTIONS))
+        named = named[:MAX_MENTIONS]
+    else:
+        record = await team.store.session(address)
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    if not named:
+        first = await team.store.member(address, record.first_member)
+        running = first is not None and _present(team, address, first, team.now())
+        if record.mode == SESSION_MODE:
+            order = turn_order([], first, first_running=running)
+            if order.sentence:
+                appended = await team.store.append_turn(
+                    address, person_turn(caller.author(address), text, message_id)
+                )
+                _fold_when_due(team, address, appended.tail_tokens)
+                return Said(message_id=message_id, requests=[], refusals=[order.sentence])
+        if first is None:
+            raise TeamRefused(NO_SESSION, "no_first_member")
+        named = [first]
+    said = await _person_sends(team, caller, record, named, text, message_id)
+    return said.model_copy(update={"refusals": refusals + said.refusals})
+
+
+async def _sent(team: Team, caller: Caller, said: SendIn, tool: str) -> Request:
+    """The message a `team_send` or a `team_ask` sends."""
+    _sized(said.text)
+    address = _address(said.session)
+    if caller.agent_uid:
+        _member_only(team, caller, tool, address)
+        return await _agent_sends(team, caller, said)
+    if not caller.writes:
+        raise TeamRefused(NOT_WRITTEN, "not_written")
+    record, member = await asyncio.gather(
+        team.store.session(address), _find(team, address, said.to)
+    )
+    if record is None:
+        raise TeamRefused(NO_SESSION, "no_session")
+    if member is None:
+        raise TeamRefused(NO_MEMBER.format(name=said.to.lstrip("@")), "no_member")
+    started = await _person_sends(team, caller, record, [member], said.text, team.new_id())
+    if not started.requests:
+        raise TeamRefused(started.refusals[0], "refused")
+    found = await team.store.request(started.requests[0].request_id)
+    if found is None:
+        raise TeamRefused(NOT_YOURS, "not_yours")
+    return found
+
+
+async def team_send(team: Team, caller: Caller, said: SendIn) -> SendOut:
+    """
+    Send a message to one member, and return at once.
+
+    From an agent: a message to another agent of its own account, inside
+    the chain of the message it answers (`mentions.chain`); never in session
+    mode. From a person (an app's click): a person's message to that member.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : SendIn
+        The session, the member and the message.
+
+    Returns
+    -------
+    SendOut
+        The id of the message sent, and its state.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, the caller, its invite, the message's size, a member
+        that is none, away or not running, a chain's bounds, another
+        account, session mode, too many messages a minute, or too many
+        waiting.
+    """
+    _scope(caller, TEAM_SEND)
+    request = await _sent(team, caller, said, TEAM_SEND)
+    return SendOut(request_id=request.id, state=request.state)
+
+
+def _status_of(team: Team, request: Request) -> RequestStatusOut:
+    """A message sent, as its sender reads it."""
+    return RequestStatusOut(
+        request_id=request.id,
+        state=request.state,
+        task=task_state(request),
+        answer=(
+            quoted_post(request.answered_by, request.answer, redact=team.redact)
+            if request.state == "answered"
+            else ""
+        ),
+        refusal=request.refusal,
+        waits_for=request.waits_for,
+    )
+
+
+async def team_ask(team: Team, caller: Caller, said: AskIn, *, as_task: bool = False) -> AskOut:
+    """
+    Send a message to one member and follow it to its answer.
+
+    The answer is returned to the caller, quoted under its provenance, and
+    posted in the session. A plain call follows `TEAM_WAIT_SECONDS` at most:
+    a message not answered by then is read later with
+    ``team_request_status``.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : AskIn
+        The session, the member, the message and how long to follow it.
+    as_task : bool
+        Whether the client follows the call as a task: it then follows the
+        message to its deadline.
+
+    Returns
+    -------
+    AskOut
+        The message's state: its answer once ``answered``, why once ``refused``.
+
+    Raises
+    ------
+    TeamRefused
+        What ``team_send`` refuses.
+    """
+    _scope(caller, TEAM_ASK)
+    request = await _sent(team, caller, said, TEAM_ASK)
+    seconds = max(0.0, request.deadline - team.now()) if as_task else float(said.seconds)
+    followed = await team.store.wait_answer(request.id, seconds)
+    return _status_of(team, followed or request)
+
+
+async def team_request_status(
+    team: Team, caller: Caller, said: RequestStatusIn
+) -> RequestStatusOut:
+    """
+    Say the state of a message the caller sent.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : RequestStatusIn
+        The session and the message's id.
+
+    Returns
+    -------
+    RequestStatusOut
+        Its state, its answer once it came, and who it waits for.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, no invite; or the message is not the caller's: a message
+        belongs to the account and the client that sent it, and nobody else
+        reads it.
+    """
+    _scope(caller, TEAM_REQUEST_STATUS)
+    address = _address(said.session)
+    _let_in(team, caller, address)
+    request = await team.store.request(said.request_id)
+    if request is None or request.sender != caller.key or request.session != address:
+        raise TeamRefused(NOT_YOURS, "not_yours")
+    return _status_of(team, request)
+
+
+# --- an answer ---------------------------------------------------------------------------------
+
+
+async def _next(team: Team, request: Request) -> None:
+    """In session mode, run the member that answers after this one.
+
+    A member that cannot answer is refused to the message's sender alone,
+    and the one after it runs.
+    """
+    order = list(request.then)
+    if not order:
+        return
+    record = await team.store.session(request.session)
+    if record is None:
+        return
+    while order:
+        agent_uid = order.pop(0)
+        member = await team.store.member(request.session, agent_uid)
+        if member is None:
+            continue
+        try:
+            await _deliver(
+                team,
+                record,
+                member,
+                sender=request.sender,
+                author=request.author,
+                text=request.text,
+                message_id=request.message_id,
+                chain=None,
+                person="",
+                then=order,
+            )
+        except TeamRefused as refused:
+            team.deliverer.refuse(request.session, request.sender, refused.sentence)
+        else:
+            return
+
+
+async def team_reply(team: Team, caller: Caller, said: ReplyIn) -> ReplyOut:
+    """
+    Post the caller's answer to a message it was sent.
+
+    The answer is one write that wakes whoever follows the message; it is
+    then shown in the session under the caller's stamped author and, in
+    session mode, written as one turn of the history with its tool lines.
+    A native agent posts one answer a message, and at most
+    `ATTACHED_PROGRESS_POSTS` progress posts before it.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : ReplyIn
+        The session, the message answered, the answer and the tools called for it.
+
+    Returns
+    -------
+    ReplyOut
+        The id of the post, and whether it came late.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, a caller that is no member or that no invite lets in, an
+        answer that says nothing or too much, a message that is not the
+        caller's or is answered, or a native agent past its posts.
+    """
+    _scope(caller, TEAM_REPLY)
+    address = _address(said.session)
+    _member_only(team, caller, TEAM_REPLY, address)
+    _sized(said.text)
+    me = caller.agent_uid.upper()
+    request = await team.store.request(said.request_id)
+    if request is None or request.to != me or request.session != address:
+        raise TeamRefused(NOT_YOURS, "not_yours")
+    if request.state == "refused":
+        raise TeamRefused(REFUSED_ALREADY, "refused")
+    if request.state == "answered":
+        raise TeamRefused(MENTION_ANSWERED, "answered")
+    now = team.now()
+    guard = team.presence.guard(address, me) if caller.native else None
+    try:
+        if guard is not None:
+            # Checked and counted with nothing awaited between: what is counted is what is posted.
+            guard.admit(now, "" if said.progress else request.message_id)
+    except PostRefused as refused:
+        raise TeamRefused(refused.sentence, "posts") from None
+    author = caller.author(address)
+    text = team.redact(said.text)
+    message_id = team.new_id()
+    late = now > request.deadline
+    if said.progress:
+        await team.deliverer.post(
+            address,
+            author,
+            text,
+            message_id=message_id,
+            reply_to=request.message_id,
+            late=late,
+            progress=True,
+        )
+        return ReplyOut(message_id=message_id, late=late)
+    # One write, no read: whoever follows the message has its answer now.
+    await team.store.mark(request.id, state="answered", answer=text, answered_by=author)
+    if guard is not None:
+        guard.mention_closed(now, answered=True)
+    record = await _session(team, address)
+    shown = team.deliverer.post(
+        address,
+        author,
+        text,
+        message_id=message_id,
+        reply_to=request.message_id,
+        late=late,
+        progress=False,
+    )
+    if record.mode == SESSION_MODE:
+        appended, _ = await asyncio.gather(
+            team.store.append_turn(
+                address, agent_turn(author, text, said.tools, message_id, request.message_id)
+            ),
+            shown,
+        )
+        _fold_when_due(team, address, appended.tail_tokens)
+        # The record has one writer: the next member runs once this turn is written.
+        await _next(team, request)
+    else:
+        await shown
+    return ReplyOut(message_id=message_id, late=late)
+
+
+async def overdue(team: Team, request_id: str) -> None:
+    """
+    Close a message whose answer did not come by its deadline.
+
+    Called by the server at a message's deadline. The member's working line
+    ends, its sender is told, alone, and in session mode the member that
+    answers after it runs. A later answer is still posted, with a notice.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    request_id : str
+        The message.
+    """
+    request = await team.store.request(request_id)
+    if request is None or request.state in ("answered", "refused"):
+        return
+    now = team.now()
+    if now < request.deadline:
+        return
+    member = await team.store.member(request.session, request.to)
+    if member is not None and member.reach == "attached":
+        team.presence.guard(request.session, request.to).mention_closed(now, answered=False)
+    name = _typed(member) if member is not None else request.to
+    team.deliverer.refuse(request.session, request.sender, NO_ANSWER.format(name=name))
+    await _next(team, request)
+
+
+# --- stopping ----------------------------------------------------------------------------------
+
+
+async def team_stop(team: Team, caller: Caller, said: StopIn) -> StopOut:
+    """
+    End the chains running in a session, on purpose.
+
+    For a person who writes in the session, never for an agent. The hops
+    not started are refused; a turn that is running finishes, and asks
+    nobody further. Nothing else stops a chain but the cancellation of its
+    root task (`cancel`): a new message stops none.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : StopIn
+        The session.
+
+    Returns
+    -------
+    StopOut
+        How many chains were stopped.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, an agent that calls, or a person who does not write in
+        the session.
+    """
+    _scope(caller, TEAM_STOP)
+    if caller.agent_uid:
+        raise TeamRefused(ONLY_A_PERSON_STOPS, "not_a_person")
+    if not caller.writes:
+        raise TeamRefused(NOT_WRITTEN, "not_written")
+    address = _address(said.session)
+    stopped = await team.store.stop_chains(address, chains.STOPPED, now=team.now())
+    return StopOut(stopped=stopped)
+
+
+async def cancel(team: Team, caller: Caller, request_id: str) -> RequestStatusOut:
+    """
+    Cancel a message the caller sent: what a task's cancellation does.
+
+    The wait ends and the hops of its chain that have not started are
+    refused. A turn that is running finishes.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    request_id : str
+        The message, which is the task.
+
+    Returns
+    -------
+    RequestStatusOut
+        The message as it is then.
+
+    Raises
+    ------
+    TeamRefused
+        The message is not the caller's: nobody else cancels it.
+    """
+    request = await team.store.request(request_id)
+    if request is None or request.sender != caller.key:
+        raise TeamRefused(NOT_YOURS, "not_yours")
+    if request.state in ("answered", "refused"):
+        return _status_of(team, request)
+    if request.chain is not None:
+        await team.store.stop_chains(
+            request.session, chains.STOPPED, now=team.now(), root=request.chain.root
+        )
+    changes: Dict[str, Any] = {"cancelled": True}
+    if request.state == "delivered":
+        changes.update(state="refused", refusal=CANCELLED)
+    marked = await team.store.mark(request_id, **changes)
+    return _status_of(team, marked or request)

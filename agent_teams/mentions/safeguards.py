@@ -35,6 +35,10 @@ compares one time with the clock. No timer, no task and no store. Every
 call is given the time (a monotonic clock's, the same one for an agent's
 life), so a test says it. What is held is lost with the process, which only
 opens the hour again.
+
+**A person's messages.** One person sends agents `PERSON_MESSAGES_PER_MINUTE`
+messages a minute at most (`PersonRate`), every hop of a chain counted on
+the person it runs for: held the same way, in memory, given the time.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from .contract import (
     ATTACHED_POSTS_PER_MINUTE,
     ATTACHED_PRESENT_S,
     ATTACHED_PROGRESS_POSTS,
+    PERSON_MESSAGES_PER_MINUTE,
 )
 
 __all__ = [
@@ -56,6 +61,8 @@ __all__ = [
     "PROGRESS_SPENT",
     "TOO_MANY_AN_HOUR",
     "TOO_MANY_A_MINUTE",
+    "TOO_MANY_MESSAGES",
+    "PersonRate",
     "PostRefused",
     "Safeguard",
     "not_attached",
@@ -78,6 +85,11 @@ PROGRESS_SPENT = (
 #: Said to an attached agent past its posts of the minute, and of the hour.
 TOO_MANY_A_MINUTE = "An attached agent posts {most} messages a minute at most."
 TOO_MANY_AN_HOUR = "An attached agent posts {most} messages an hour at most."
+
+#: Said to whoever sends agents more messages than a person's minute holds.
+TOO_MANY_MESSAGES = (
+    "A person sends {most} messages to agents a minute at most: try again in {seconds} seconds."
+)
 
 #: Said to whoever mentions an attached agent that is away.
 NOT_ATTACHED = "@{name} is not attached now: it was not run."
@@ -272,3 +284,56 @@ class Safeguard:
         self.posts.append(now)
         if not reply:
             self.progress += 1
+
+
+class PersonRate:
+    """The messages one person sends to agents, a minute: `PERSON_MESSAGES_PER_MINUTE` at most.
+
+    Held in memory by the server that delivers the messages, one per person.
+    Every hop of a chain counts on the person the chain runs for. `check`
+    counts nothing, `admit` counts: a refused message counts for nothing.
+    """
+
+    __slots__ = ("sent",)
+
+    def __init__(self) -> None:
+        #: When the person's last messages were sent, oldest first.
+        self.sent: deque[float] = deque(maxlen=PERSON_MESSAGES_PER_MINUTE)
+
+    def check(self, now: float) -> None:
+        """
+        Say whether one more message of the person would be sent now, counting nothing.
+
+        Parameters
+        ----------
+        now : float
+            The time, in seconds.
+
+        Raises
+        ------
+        PostRefused
+            The minute's messages are sent: the sentence says when to try again.
+        """
+        sent = self.sent
+        if len(sent) >= PERSON_MESSAGES_PER_MINUTE and now - sent[0] < 60.0:
+            wait = max(1, int(60.0 - (now - sent[0]) + 0.999))
+            raise PostRefused(
+                TOO_MANY_MESSAGES.format(most=PERSON_MESSAGES_PER_MINUTE, seconds=wait)
+            )
+
+    def admit(self, now: float) -> None:
+        """
+        Count one message of the person.
+
+        Parameters
+        ----------
+        now : float
+            The time, in seconds.
+
+        Raises
+        ------
+        PostRefused
+            What `check` refuses. Nothing is counted then.
+        """
+        self.check(now)
+        self.sent.append(now)
