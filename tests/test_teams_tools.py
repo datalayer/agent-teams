@@ -1290,3 +1290,78 @@ async def test_a_session_and_its_members_are_read_for_the_caller_of_the_call(wor
     world.clock.at += MENTION_DEADLINE_S + 1
     await tools.overdue(team, turn_key(S, "m1", R))
     assert sorted(store.readers, key=lambda read: read[0]) == [("member", None), ("session", None)]
+
+
+# --- a deadline is closed once --------------------------------------------------------------------
+
+
+async def test_a_deadline_told_twice_tells_its_sender_once(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # Two that close it at once (two timers, a timer told again), then a third later.
+    await asyncio.gather(
+        tools.overdue(world.team, request_id), tools.overdue(world.team, request_id)
+    )
+    await tools.overdue(world.team, request_id)
+    assert world.deliverer.refusals == [(S, person().key, "@researcher did not answer in time.")]
+
+
+async def test_in_session_mode_the_message_that_finds_a_deadline_and_its_timer_tell_it_once(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # A message finds the place past its time and closes it; the timer of the deadline comes after.
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    await tools.overdue(world.team, turn_key(S2, "m1", W))
+    assert world.deliverer.refusals == [(S2, person().key, "@writer did not answer in time.")]
+    # What followed the writer's turn ran once.
+    assert _started(world) == [W, R]
+
+
+async def test_closing_a_deadline_costs_no_call_more_and_what_is_not_due_is_one_call(
+    world: World,
+) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    await tools.overdue(team, request_id)
+    assert store.calls == ["close"] and world.deliverer.refusals == []
+    store.calls.clear()
+    world.clock.at += MENTION_DEADLINE_S + 1
+    await tools.overdue(team, request_id)
+    assert sorted(store.calls) == ["close", "member", "session"]
+    store.calls.clear()
+    await tools.overdue(team, request_id)
+    assert store.calls == ["close"] and len(world.deliverer.refusals) == 1
+
+
+async def test_a_turn_closed_by_a_server_that_stopped_before_its_handover_still_gives_its_place(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # Closed, and the server stopped before it handed the place on.
+    closed = await world.store.close(turn_key(S2, "m1", W), now=world.clock.at)
+    assert closed is not None and closed.closed == closed.deadline
+    assert await world.store.close(turn_key(S2, "m1", W), now=world.clock.at) is None
+    # The next message finds it: the place is handed on, and nothing is told a second time.
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    assert _started(world) == [W, R] and world.deliverer.refusals == []
+
+
+async def test_a_deadline_renewed_after_it_was_closed_is_closed_again(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += MENTION_DEADLINE_S + 1
+    await tools.overdue(world.team, request_id)
+    # The turn stops on an approval, and goes on: it has a deadline of its own again.
+    await tools.waiting(world.team, request_id, "ann")
+    world.clock.at += 5
+    await tools.overdue(world.team, request_id)
+    assert len(world.deliverer.refusals) == 1
+    resumed = await tools.resumed(world.team, request_id)
+    assert resumed is not None
+    await world.store.mark(request_id, deadline=world.clock.at + 30)
+    world.clock.at += 31
+    await tools.overdue(world.team, request_id)
+    assert len(world.deliverer.refusals) == 2

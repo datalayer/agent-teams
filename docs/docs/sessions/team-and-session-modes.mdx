@@ -156,7 +156,17 @@ A turn that ended keeps the place a minute for its handover
 (`tools.HANDOVER_S`). A place nobody handed on (a server that stopped
 between an answer and its handover, a turn past its time that nobody
 closed) is taken up by the next message that comes, which first runs what
-followed that turn. A message that names nobody is
+followed that turn. A deadline is closed once: when its timer and the
+message that finds it come at once, one of them tells the sender that the
+agent did not answer in time, and the other tells nobody.
+
+A wake-up's turn that waited in line and comes while its agent, a native
+agent, is away is refused at once like any turn, and the occurrence is
+not lost untold: it is kept for the agent's next wait while the wake-up
+still exists, and the person the wake-up belongs to is told otherwise
+(see [The team tools](./team-tools)).
+
+A message that names nobody is
 answered by the session's first member, the agent it was created with.
 When that agent is not running, the person is told to name one.
 

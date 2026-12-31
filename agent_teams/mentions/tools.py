@@ -93,7 +93,10 @@ A turn that ended keeps the place `HANDOVER_S` for its handover. A place
 nobody handed on (a server that stopped between the answer and the
 handover, a turn past its time that nobody closed) is taken up by the next
 message that comes: its claim says the holder's time is over
-(`store.Claimed.lapsed`), and what follows that turn is run first.
+(`store.Claimed.lapsed`), and what follows that turn is run first. A
+deadline is closed, and its sender told, once: the timer of the deadline
+and the message that finds it are decided in one step of the store
+(`store.TeamStore.close`).
 
 **What holds, whoever calls.** A scope is checked before anything is read.
 A native agent, an assistant or a local agent is let in by its invite,
@@ -120,7 +123,9 @@ it missed, the ready items assigned to it). In session mode the end of a
 turn is one handover: one claim for the member named next (and the read of
 that member), or one ask for the turn in line; a turn put in line is one
 claim and nothing more. Team mode has no line: nothing of it is read or
-written.
+written. A deadline that is closed costs what it did: the step that decides
+who closes it is the one read of its record, and a deadline closed already,
+or not due, is that one call.
 """
 
 from __future__ import annotations
@@ -1864,6 +1869,10 @@ async def _lapsed(team: Team, record: SessionRecord, holder: str, caller: Option
         await _hand_on(team, record, holder, caller)
     elif held.state in ("answered", "refused"):
         await _next(team, record, held, caller)
+    elif held.closed == held.deadline and not held.waits_for:
+        # Closed, its sender told, and its place still its own: whoever closed it stopped
+        # before the handover, or makes it now. A handover made twice is made once.
+        await _next(team, record, held, caller)
     else:
         await overdue(team, holder)
 
@@ -2537,6 +2546,13 @@ async def overdue(team: Team, request_id: str) -> None:
     is found by the next message that comes (`store.Claimed.lapsed`), which
     runs this first.
 
+    A deadline is closed once, whoever calls and however many at once: the
+    timer of the deadline, the message that finds it, another process. The
+    store decides in one step (`store.TeamStore.close`), which is the one
+    read of the record made here: a call that does not close it reads
+    nothing more and tells nobody. A deadline renewed since is closed in
+    its turn.
+
     Parameters
     ----------
     team : Team
@@ -2544,12 +2560,12 @@ async def overdue(team: Team, request_id: str) -> None:
     request_id : str
         The message.
     """
-    request = await team.store.request(request_id)
-    if request is None or request.state in ("answered", "refused"):
-        return
     now = team.now()
-    # A turn in line has not started: its time runs from the moment it is given the place.
-    if request.in_line or request.waits_for or now < request.deadline:
+    # One step decides who closes it. Not closed: answered, refused, not due, waiting for a
+    # person's approval, in line (its time runs from the moment it is given the place), or
+    # closed at this deadline by another call.
+    request = await team.store.close(request_id, now=now)
+    if request is None:
         return
     record, member = await asyncio.gather(
         team.store.session(request.session, None),
