@@ -39,9 +39,20 @@ deadline, a lease's end, a wake-up that is due).
 **A shared session has one turn at a time.** In session mode a session has
 one place, held by the turn that runs: a message, a wake-up's turn and a
 ready item's turn alike. A turn claimed while another holds the place waits
-in line (`Request.in_line`) and is handed to nobody; it is given the place
-when the turn before it ended (`TeamStore.turn_after`), in the order it
-came. No turn runs beside another.
+in line (`Request.in_line`) and is handed to nobody. The invariant:
+
+- exactly one turn holds the place, from its start until its answer is
+  recorded and the place is handed on. Ending a turn (`TeamStore.mark`)
+  frees nothing: the place is handed on in one step, to the member that
+  answers the same message next (`TeamStore.claim` with ``after``) or to
+  the first turn in line (`TeamStore.turn_after` with ``ended``);
+- the members named in one message answer one after the other before the
+  line moves: what came later never runs between two of them.
+
+A place that nobody handed on (a server that stopped between the two steps,
+a turn past its time that nobody closed) is free at its holder's deadline:
+the next claim says so (`Claimed.lapsed`) and what follows that turn is run
+first. No turn runs beside another.
 
 `MemoryStore` and `MemoryPresence` hold everything in one process: what a
 test uses, and what a server with one process may.
@@ -366,8 +377,15 @@ class Request(BaseModel):
         that is ready): the person its turn runs for; ``""`` otherwise.
     in_line : bool
         In session mode: whether it waits for the session's place, held by
-        another turn. It is handed to nobody and its time does not run
-        until it is given the place (`TeamStore.turn_after`).
+        another turn. It is handed to nobody, its member answers nothing of
+        it, and its time does not run until it is given the place
+        (`TeamStore.turn_after`).
+    due : float
+        For a wake-up's turn: when the occurrence was due; 0 otherwise.
+    belongs_to : str
+        For a wake-up's turn: the person the wake-up belongs to, told when
+        the turn waited in line and did not run; ``""`` otherwise. The turn
+        runs for nobody (``person`` stays empty).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -396,6 +414,8 @@ class Request(BaseModel):
     progress: int = 0
     person: str = ""
     in_line: bool = False
+    due: float = 0.0
+    belongs_to: str = ""
 
 
 def task_state(request: Request) -> TaskState:
@@ -531,6 +551,10 @@ class Claimed(NamedTuple):
     #: Why it was not claimed: ``full`` (too many wait for the member),
     #: ``turns`` (the chain has none left), ``stopped`` (the chain was).
     why: Literal["", "full", "turns", "stopped"] = ""
+    #: Session mode, for a turn put in line: the id of the turn that holds the
+    #: place when its time is over and nobody handed the place on; ``""``
+    #: while the holder runs. Whoever reads it runs what follows that turn.
+    lapsed: str = ""
 
 
 #: Where a turn stands in a session's order when it is claimed: ``""`` in
@@ -593,7 +617,14 @@ class TeamStore(Protocol):
         ...
 
     def claim(
-        self, request: Request, *, now: float, queue: int, most_turns: int, place: Place
+        self,
+        request: Request,
+        *,
+        now: float,
+        queue: int,
+        most_turns: int,
+        place: Place,
+        after: str = "",
     ) -> Awaitable[Claimed]:
         """Claim a message for its member, once, in one step.
 
@@ -603,27 +634,39 @@ class TeamStore(Protocol):
         chain, one whose chain was stopped or ran ``most_turns`` turns; it
         counts the chain's turn and writes the record.
 
-        ``place`` is ``""`` in team mode: turns run side by side. In
-        session mode the same step gives the turn the session's one place,
-        or puts it in line when another turn holds it: ``"last"`` behind
-        the turns in line, ``"next"`` before them (the member that answers
-        the same message after the one that just ended). A turn in line is
-        written with ``in_line`` set; it counts among the ``queue`` of its
-        member, is handed to nobody and is not the message its member
-        works on. The place is free once the turn that held it is answered
-        or refused, or past its deadline while it waits for no approval.
+        ``place`` is ``""`` in team mode: turns run side by side, and
+        nothing of a line is read or written. In session mode the same
+        step gives the turn the session's one place when no turn holds it,
+        or puts it in line: ``"last"`` behind the turns in line, ``"next"``
+        before them. A turn in line is written with ``in_line`` set; it
+        counts among the ``queue`` of its member, is handed to nobody and
+        is not the message its member works on.
+
+        ``after`` is the handover to the member that answers the same
+        message next: the id of the turn that ended. When that turn holds
+        the place, the claimed turn takes it from it in this same step,
+        whatever waits in line.
+
+        A turn that ended still holds the place: only a handover frees it
+        (``after`` here, ``ended`` of `turn_after`). For a turn put in
+        line, ``lapsed`` names a holder whose time is over and that nobody
+        handed on: one answered or refused, or one that waits for no
+        approval, past its deadline.
         """
         ...
 
     def turn_after(
-        self, address: str, *, now: float, deadline: float
+        self, address: str, *, now: float, deadline: float, ended: str
     ) -> Awaitable[Optional[Request]]:
-        """Session mode: give the session's place to the first turn in line, in one step.
+        """Session mode: hand the session's place on to the first turn in line, in one step.
 
-        ``None`` while a turn holds the place, and when no turn waits. Else
-        the turn, out of line, with ``deadline`` as its own: its time runs
-        from now. It is then the message its member works on (``read``),
-        or the next one its wait is handed (``delivered``).
+        ``ended`` is the id of the turn that held the place and is over:
+        the step takes the place from it and gives it to the first turn in
+        line, or leaves it free when no turn waits. ``None`` when another
+        turn holds the place (it was handed on already), and when no turn
+        waits. Else the turn, out of line, with ``deadline`` as its own:
+        its time runs from now. It is then the message its member works on
+        (``read``), or the next one its wait is handed (``delivered``).
         """
         ...
 
@@ -652,7 +695,12 @@ class TeamStore(Protocol):
         ...
 
     def mark(self, request_id: str, **changes: Any) -> Awaitable[Optional[Request]]:
-        """Write what changed of a message sent, in one write, and wake who waits for it."""
+        """Write what changed of a message sent, in one write, and wake who waits for it.
+
+        A message answered or refused leaves the line it waited in. The
+        place it holds in a shared session stays its own until it is
+        handed on (`claim` with ``after``, `turn_after`).
+        """
         ...
 
     def wait_answer(self, request_id: str, seconds: float) -> Awaitable[Optional[Request]]:
@@ -1036,7 +1084,14 @@ class MemoryStore:
         self._members.get(address, {}).pop(agent_uid, None)
 
     async def claim(
-        self, request: Request, *, now: float, queue: int, most_turns: int, place: Place
+        self,
+        request: Request,
+        *,
+        now: float,
+        queue: int,
+        most_turns: int,
+        place: Place,
+        after: str = "",
     ) -> Claimed:
         """
         Claim a message for its member, once, in one step.
@@ -1054,11 +1109,15 @@ class MemoryStore:
         place : Place
             ``""`` in team mode; in session mode ``"last"`` or ``"next"``:
             where the turn stands in line when another holds the session's place.
+        after : str
+            The id of the turn that ended, for the member that answers the
+            same message next: the place is taken from it when it holds it.
 
         Returns
         -------
         Claimed
-            The record held, whether it was claimed before, or why it was not.
+            The record held, whether it was claimed before, or why it was
+            not; for a turn put in line, the holder whose time is over.
         """
         held = self._requests.get(request.id)
         if held is not None and (
@@ -1070,14 +1129,21 @@ class MemoryStore:
         queued = self._queued.setdefault(key, [])
         if request.state == "delivered" and len(queued) >= queue:
             return Claimed(request, why="full")
-        line = self._line.setdefault(request.session, []) if place else []
-        waits = bool(place) and self._turn.get(request.session) != request.id
-        if waits and request.id not in line:
-            # The place is taken by the turn that came first: nobody goes before a turn in line.
-            waits = not self._place_free(request.session, now) or (place == "last" and bool(line))
-            behind = sum(1 for waiting in line if self._requests[waiting].to == request.to)
-            if waits and request.state != "delivered" and behind >= queue:
-                return Claimed(request, why="full")
+        line: List[str] = []
+        waits = False
+        lapsed = ""
+        if place:
+            line = self._line.setdefault(request.session, [])
+            holder = self._turn.get(request.session, "")
+            holds = self._requests.get(holder)
+            # The place is its own already, nobody's, or handed to it by the turn that ended.
+            waits = not (holder == request.id or holds is None or (after and holder == after))
+            if waits and request.id not in line:
+                behind = sum(1 for waiting in line if self._requests[waiting].to == request.to)
+                if request.state != "delivered" and behind >= queue:
+                    return Claimed(request, why="full")
+            if waits and holds is not None and self._over(holds, now):
+                lapsed = holder
         if request.chain is not None:
             why = self._count_turn(request.session, request.chain.root, now, most_turns)
             if why:
@@ -1096,6 +1162,8 @@ class MemoryStore:
                 line.insert(0 if place == "next" else len(line), kept.id)
         elif place:
             self._turn[kept.session] = kept.id
+            if kept.id in line:
+                line.remove(kept.id)
         if kept.state == "delivered":
             if kept.id not in queued:
                 queued.append(kept.id)
@@ -1103,21 +1171,25 @@ class MemoryStore:
                 self._event(key).set()
         elif not waits:
             self._open[key] = kept.id
-        return Claimed(kept)
+        return Claimed(kept, lapsed=lapsed)
 
-    def _place_free(self, address: str, now: float) -> bool:
-        """Whether no turn holds a shared session's place: none, or one that ended.
+    @staticmethod
+    def _over(holder: Request, now: float) -> bool:
+        """Whether the time of the turn that holds a shared session's place is over.
 
-        A turn's time does not run while it waits for somebody's answer.
+        One that ended keeps the place for its handover until its deadline;
+        the time of one that runs does not pass while it waits for
+        somebody's answer.
         """
-        held = self._requests.get(self._turn.get(address, ""))
-        if held is None or held.state in ("answered", "refused"):
-            return True
-        return not held.waits_for and now >= held.deadline
+        if holder.state in ("answered", "refused"):
+            return now >= holder.deadline
+        return not holder.waits_for and now >= holder.deadline
 
-    async def turn_after(self, address: str, *, now: float, deadline: float) -> Optional[Request]:
+    async def turn_after(
+        self, address: str, *, now: float, deadline: float, ended: str
+    ) -> Optional[Request]:
         """
-        Give a shared session's place to the first turn in line.
+        Hand a shared session's place on to the first turn in line.
 
         Parameters
         ----------
@@ -1127,15 +1199,19 @@ class MemoryStore:
             The time, in seconds.
         deadline : float
             When the answer of the turn given the place is due.
+        ended : str
+            The id of the turn that held the place and is over.
 
         Returns
         -------
         Request or None
-            The turn, out of line; ``None`` while a turn holds the place,
-            and when no turn waits.
+            The turn, out of line; ``None`` when another turn holds the
+            place, and when no turn waits.
         """
-        if not self._place_free(address, now):
+        holder = self._turn.get(address, "")
+        if holder and holder != ended and holder in self._requests:
             return None
+        self._turn.pop(address, None)
         line = self._line.get(address) or []
         while line:
             held = self._requests.get(line.pop(0))
@@ -1312,7 +1388,7 @@ class MemoryStore:
             The fields that changed (``state``, ``answer``, ``answered_by``,
             ``refusal``, ``waits_for``, ``cancelled``, ``deadline``, ``left``,
             ``warned``, ``progress``). A message answered or refused leaves
-            the line, and frees the place it held.
+            the line; the place it holds is handed on, never freed here.
 
         Returns
         -------

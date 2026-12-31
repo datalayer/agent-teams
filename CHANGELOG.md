@@ -6,6 +6,17 @@
 
 # Changelog
 
+## 1.1.23
+
+- **Breaking: in session mode a turn that ended holds the session's place until it is handed on.** Exactly one turn holds the place from its start until its answer is recorded and the place is handed on; the members named in one message answer before the line moves. An answer, a refusal and a deadline free nothing by themselves (`TeamStore.mark` takes a message out of the line and frees no place). A handover is one step of the store: `TeamStore.claim(..., place=, after="")` gives the member named next the place of the turn `after` names, whatever waits in line; `TeamStore.turn_after(address, now=, deadline=, ended=)` takes the place from the turn that ended and gives it to the first turn in line. A message that comes while an answer is recorded waits in line, where it started a turn beside it.
+- **A turn put in line is one claim.** Nothing asks for the line after it. `Claimed.lapsed` names a holder whose time is over and that nobody handed on (a server that stopped between an answer and its handover, a deadline nobody told): the message that finds it first runs what followed that turn. A turn that ended keeps the place `tools.HANDOVER_S` (60 seconds) for its handover: `team_reply`, a start that failed and a cancellation write that as the record's `deadline`, in the write they already made.
+- **A message in line is answered by nobody**: `team_reply` refuses an answer and a progress post of a message whose turn has not come (`tools.NOT_YOUR_TURN`, `in_line`), before anything is counted, posted or changed.
+- **The members named in one message are tried before the line moves**, also when one cannot be started (the place went to the turn in line first), and when a turn in line cannot run as its turn comes (the members named after it were skipped). A person's message whose first member cannot be started answers the request of the member that runs in its place.
+- **The board.** Assigning an item to the member it is assigned to keeps what that member was told and its time to take the item (both were cleared, and nothing released the item any more). The turn that told an assignee of an item it did not take is refused when it has not started and the item is released, assigned to another, unassigned, or released or cancelled by a person (`board.NO_LONGER_ASSIGNED`): it never starts a member for an item that is no longer its own.
+- **A lost wake-up.** A wake-up's turn carries whose it is and when it was due (`Request.belongs_to`, `Request.due`): one that fired once and whose agent stopped while its turn waited in line tells its person, where nothing was told. `team.wake_lost` is named after the wake-up and the occurrence its loss started with: a wake-up that ran since and is lost again tells its person again (the first event was answered again), and the same loss told twice is one event.
+- Tests: interleavings of an answer and two messages over a store that yields at every call (576 orders), the handover counted in calls of the store, team mode reading and writing nothing of a line.
+- Docs: sessions/team-and-session-modes, sessions/team-tools, sessions/the-board.
+
 ## 1.1.22
 
 - **Breaking: a session and its members are read for the caller.** `TeamStore.session(address, caller)`, `members(address, caller)` and `member(address, agent_uid, caller)` take the `Caller` of the call they are read in, `None` when the server acts itself (a deadline, a lease's end, a wake-up that is due).

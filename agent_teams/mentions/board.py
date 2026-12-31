@@ -42,6 +42,17 @@ that the item is released (`not_taken`): it has no assignee, so it is
 ready for any member, and the member (or the person) that added it is told
 once (`contract.EVENT_ITEM_RELEASED`). An item that waits to be handed to
 a native agent that is away was told to nobody: its time has not started.
+Assigning an item to the member it is assigned to changes nothing of what
+that member was told, nor of its time to take it.
+
+**A turn that has not started does not outlive what it was for.** When an
+item its assignee was told of and did not take is released, assigned to
+another, unassigned, released or cancelled by a person, the turn that told
+that assignee is refused if it has not started (it waits in line for a
+shared session's place, or for the wait of a native agent): it never
+starts a member for an item that is no longer its own (`_untold`). One
+keyed read of that turn, where an item was told and not taken; a turn that
+started finishes.
 
 **Only who has to act is told.** `contract.EVENT_ITEM_READY` to the
 assignee alone, and to nobody for an item with none: a member finds it
@@ -135,6 +146,7 @@ from .envelope import quoted_turn
 from .shared import agent_turn, may_join
 from .store import Caller, Member, SessionRecord, TeamEvent
 from .tools import (
+    HANDOVER_S,
     NO_MEMBER,
     NO_SESSION,
     NOT_READ,
@@ -149,6 +161,7 @@ from .tools import (
     _fold_when_due,
     _In,
     _member_only,
+    _next,
     _Out,
     _present,
     _rate,
@@ -233,6 +246,9 @@ ONLY_A_MEMBER_TAKES = "Only an agent that is a member of the session takes an it
 LEASE_NOTE = "Its lease ended while {name} held it."
 RELEASED_NOTE = "Released by {name}."
 NOT_TAKEN_NOTE = "{name} was told of it and did not take it in time."
+#: What the turn that told an assignee of an item is refused with, when it had
+#: not started and the item is no longer that member's to take.
+NO_LONGER_ASSIGNED = "The item that turn was for is no longer assigned to its member."
 #: What a member is handed when an item is ready for it: never the item's text.
 READY_TEXT = (
     "An item of the board is ready for you: {title} (item {item_id}). Read it with "
@@ -1072,6 +1088,35 @@ async def _hand(
     return True
 
 
+async def _untold(
+    team: Team, record: Optional[SessionRecord], item: Item, caller: Optional[Caller]
+) -> None:
+    """Refuse the turn that told an item's assignee, when it has not started.
+
+    For an item told and not taken (``item`` as it was before the change)
+    that is no longer that assignee's. A turn in line for a shared
+    session's place, or kept for the wait of a native agent, never starts;
+    when it held the session's place, the first turn in line has it. A
+    turn that started finishes. One keyed read, and nothing more for a
+    turn that started or ended.
+    """
+    if not item.told or item.holder:
+        return
+    request = await team.store.request(item.told)
+    if request is None or request.state in ("answered", "refused"):
+        return
+    if not request.in_line and request.state != "delivered":
+        return
+    marked = await team.store.mark(
+        request.id,
+        state="refused",
+        refusal=NO_LONGER_ASSIGNED,
+        deadline=team.now() + HANDOVER_S,
+    )
+    if record is not None and not request.in_line:
+        await _next(team, record, marked or request, caller)
+
+
 async def _tell_ready(
     team: Team, record: SessionRecord, items: Sequence[Item], by: str, caller: Optional[Caller]
 ) -> None:
@@ -1526,6 +1571,9 @@ async def _assign(
             rate.admit(now)
     elif member.agent_uid != me:
         _hop(caller, record, member, item.chain)
+    if member.agent_uid == item.assignee:
+        # Assigned to the member it is assigned to: what it was told and its time to take stand.
+        return {"assignee": member.agent_uid}
     return {"assignee": member.agent_uid, "told": "", "take_by": 0.0}
 
 
@@ -1605,8 +1653,11 @@ async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemO
     )
     if changed is None:
         raise TeamRefused(NO_ITEM, "changed")
-    if said.assignee is not None and changed.assignee != item.assignee and changed.state == "ready":
-        await _tell_ready(team, record, [changed], me, caller)
+    if said.assignee is not None and changed.assignee != item.assignee:
+        # The turn that told the assignee it had, not started yet, never starts it.
+        await _untold(team, record, item, caller)
+        if changed.state == "ready":
+            await _tell_ready(team, record, [changed], me, caller)
     return _shown(team, changed, caller, now)
 
 
@@ -1770,6 +1821,8 @@ async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemO
         )
     if ended is None:
         raise TeamRefused(NO_ITEM, "changed")
+    # Released or cancelled before its assignee took it: the turn that told it never starts.
+    await _untold(team, record, item, caller)
     after: List[Awaitable[Any]] = [_then(team, record, ended, caller)]
     if said.outcome == "released":
         if ended.state == "ready":
@@ -1878,7 +1931,9 @@ async def not_taken(team: Team, item_id: str) -> bool:
     item that was to run after it is handed its own.
 
     One keyed read of the item, and nothing more for one that was taken,
-    assigned again or ended meanwhile.
+    assigned again or ended meanwhile. The turn that told the assignee is
+    refused when it has not started (`_untold`): it never starts that
+    member for an item that is no longer its own.
 
     Parameters
     ----------
@@ -1926,10 +1981,10 @@ async def not_taken(team: Team, item_id: str) -> bool:
             data={"item_id": item.id, "assignee": item.assignee},
         ),
     )
-    if record is None:
-        await told
-    else:
-        await asyncio.gather(told, _then(team, record, released, None))
+    # The turn that told it, when it has not started, never starts the member it was for.
+    await asyncio.gather(told, _untold(team, record, item, None))
+    if record is not None:
+        await _then(team, record, released, None)
     return True
 
 

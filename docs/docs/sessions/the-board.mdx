@@ -107,7 +107,17 @@ ready item has 30 minutes (`BOARD_LEASE_S`) to take it. Past that the item
 has no assignee any more: it is `ready` for any member, the one it was
 assigned to included, and the member or the person that added it is told
 once. An item that waits to be handed to a native agent that is away was
-told to nobody: its time starts when it is handed over.
+told to nobody: its time starts when it is handed over. Assigning an item
+to the member it is assigned to changes nothing: that member is not told
+again, and its time to take the item stands.
+
+**A turn that has not started does not outlive what it was for.** When an
+item its assignee was told of and did not take is released, assigned to
+another member, unassigned, or released or cancelled by a person, the turn
+that told that assignee is refused if it has not started yet (it waits in
+line in session mode, or for the wait of a native agent): it never starts
+a member for an item that is no longer its own. A turn that started
+finishes.
 
 A member is never told of its own act: an item it assigns to itself, or
 the end of an item it made and ended itself.

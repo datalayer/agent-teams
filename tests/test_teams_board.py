@@ -1024,3 +1024,94 @@ async def test_a_wait_of_a_member_that_was_present_never_reads_the_board(board: 
     handed = await wait()
     assert handed is not None and item.item_id in handed.text  # type: ignore[attr-defined]
     assert counted.calls == []
+
+
+# --- what an assignee was told stands, and a turn that has not started does not outlive it --------
+
+
+async def test_assigning_an_item_to_its_assignee_keeps_what_it_was_told_and_its_time(
+    board: Board,
+) -> None:
+    item = await board.add(assignee="@writer")
+    told = await board.store.item(item.item_id)
+    assert told is not None and told.told and told.take_by
+    board.world.clock.at += 60
+    out = await board.update(person("bob"), item.item_id, assignee="@writer")
+    assert out.assignee == W
+    held = await board.store.item(item.item_id)
+    # Nothing changed for the writer: it is not told again, and its time to take it stands.
+    assert held is not None and (held.told, held.take_by) == (told.told, told.take_by)
+    assert [event.to for event in board.events("board.item_ready")] == [W]
+    board.world.clock.at = told.take_by
+    assert await boards.not_taken(board.team, item.item_id)
+    assert len(board.events("board.item_released")) == 1
+
+
+async def test_a_turn_in_line_for_an_item_released_meanwhile_never_starts(board: Board) -> None:
+    running = await board.working("@researcher", "m1", S2)
+    item = await board.add(session=S2, assignee="@writer")
+    held = await board.store.item(item.item_id)
+    assert held is not None
+    turn = await board.world.store.request(held.told)
+    assert turn is not None and turn.in_line
+    # Not taken in time: the item is anyone's, and the turn that told the writer is refused.
+    board.world.clock.at += BOARD_LEASE_S
+    assert await boards.not_taken(board.team, item.item_id)
+    refused_one = await board.world.store.request(held.told)
+    assert refused_one is not None
+    assert (refused_one.state, refused_one.refusal) == ("refused", boards.NO_LONGER_ASSIGNED)
+    # The researcher takes it and ends it; its answer hands the place on: nothing starts the writer.
+    await board.take(RESEARCHER, item.item_id, S2)
+    await board.finish(RESEARCHER, item.item_id, S2, result="Done.")
+    await tools.team_reply(
+        board.team, RESEARCHER, ReplyIn(session=S2, request_id=running, text="Mine.")
+    )
+    assert board.turns(W) == 0 and board.turns(R) == 1
+
+
+async def test_a_turn_in_line_for_an_item_assigned_to_another_never_starts(board: Board) -> None:
+    running = await board.working("@researcher", "m1", S2)
+    item = await board.add(session=S2, assignee="@writer")
+    held = await board.store.item(item.item_id)
+    assert held is not None
+    await board.update(person("bob"), item.item_id, S2, assignee="@assistant")
+    first = await board.world.store.request(held.told)
+    assert first is not None and first.state == "refused"
+    await tools.team_reply(
+        board.team, RESEARCHER, ReplyIn(session=S2, request_id=running, text="Mine.")
+    )
+    # The assistant has the item: its turn runs, and nothing starts the writer.
+    assert [uid for _, uid in board.world.deliverer.delivered] == [R, OWN]
+
+
+async def test_an_item_cancelled_before_a_native_agent_was_handed_it_is_not_handed(
+    board: Board,
+) -> None:
+    caller = native()
+    await tools.team_join(board.team, caller, JoinIn(session=S))
+    await tools.team_wait(board.team, caller, WaitIn(session=S, seconds=0))
+    await board.working("@claude-code", "m1")
+    out = await tools.team_wait(board.team, caller, WaitIn(session=S, seconds=0))
+    assert out.message is not None
+    # It works on a message: the item it is assigned waits behind it, then is cancelled.
+    item = await board.add(assignee="@claude-code")
+    held = await board.store.item(item.item_id)
+    assert held is not None and held.told
+    await board.finish(person(), item.item_id, outcome="cancelled")
+    await tools.team_reply(
+        board.team, caller, ReplyIn(session=S, request_id=out.message.request_id, text="Mine.")
+    )
+    after = await tools.team_wait(board.team, caller, WaitIn(session=S, seconds=0))
+    assert after.message is None
+
+
+async def test_an_item_its_holder_ends_reads_no_turn(board: Board) -> None:
+    item = await board.add(assignee="@writer")
+    await board.take(WRITER, item.item_id)
+    counted = Counted(board.world.store)
+    team = dataclasses.replace(board.team, store=counted)
+    await boards.board_finish(
+        team, WRITER, BoardFinishIn(session=S, item_id=item.item_id, result="Done.")
+    )
+    # Taken by the member it was told to: nothing is read of the turn that told it.
+    assert "request" not in counted.calls and "mark" not in counted.calls
