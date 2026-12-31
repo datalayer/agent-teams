@@ -202,6 +202,10 @@ All in `agent_teams.mentions.contract`.
 | `TEAM_WAIT_SECONDS` | 50 | A plain `team_wait` or `team_ask` call |
 | `TASK_LIFETIME_S` | 3600 | A task: it bounds a whole chain |
 | `SHARED_CONTEXT_TOKENS` | 32000 | A session-mode history before it is summarised (four characters a token) |
+| `CHARS_PER_TOKEN` | 4 | The characters one token is counted as, with no tokenizer |
+| `TURN_TEXT_CHARS` | 32000 | The text of a turn: the message as its agent reads it, with who asks |
+| `TURN_CONTEXT_CHARS` | 128000 | The context of a turn, a field of its own: what was said in a shared session before the message (`SHARED_CONTEXT_TOKENS` tokens). Never sent to an agent of another account |
+| `TURN_CHARS` | 160002 | The whole an agent takes for one turn: the context, a blank line, the text (`contract.turn_whole`, the one place both bounds are checked) |
 | `SHARED_RECENT_MESSAGES` | 20 | Messages read in full after the summary |
 | `SHARED_READ_ROWS` | 200 | Turns one read answers |
 | `QUEUED_MENTIONS` | 3 | Messages waiting behind the one a native agent works on |

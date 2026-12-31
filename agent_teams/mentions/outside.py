@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import SplitResult, urlsplit
 
-from .contract import EXTENSION_URI, EXTENSIONS_HEADER
+from .contract import EXTENSION_URI, EXTENSIONS_HEADER, TURN_TEXT_CHARS
 
 __all__ = [
     "CARD_SECONDS",
@@ -94,8 +94,10 @@ CARD_SECONDS = 10.0
 MAX_ANSWER_BYTES = 1_048_576
 #: The longest answer kept of an outside agent.
 MAX_ANSWER_CHARS = 8000
-#: The longest text a mention is sent with.
-MAX_TEXT = 32000
+#: The longest text a mention is sent with (`contract.TURN_TEXT_CHARS`). An
+#: agent of another account is sent the mention's text and nothing else: no
+#: context of the session crosses accounts, so there is no field for one here.
+MAX_TEXT = TURN_TEXT_CHARS
 #: How long between two reads of a task still at work: the first, and the longest.
 POLL_FIRST_S = 1.0
 POLL_MOST_S = 5.0

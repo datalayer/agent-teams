@@ -83,6 +83,9 @@ tools (`TEAM_TOOLS`), served by one MCP server:
 - the chain of team mode (`Chain`): the record a message carries, written
   by the server and never by an agent, bounded by `MAX_HOPS` and
   `MAX_CHAIN_TURNS` (`mentions.chain` decides);
+- the bounds of a turn (`TURN_TEXT_CHARS` for its text, `TURN_CONTEXT_CHARS`
+  for its context, `TURN_CHARS` for the whole, `CHARS_PER_TOKEN`), checked
+  in one place (`turn_whole`);
 - the bound of session mode (`SHARED_CONTEXT_TOKENS`,
   `SHARED_RECENT_MESSAGES`, `SHARED_READ_ROWS`: `mentions.shared`);
 - the tools (`TeamTool`, `TEAM_TOOLS`, `tool_named`), their scopes
@@ -204,6 +207,14 @@ __all__ = [
     "SCOPE_READ",
     "SESSION_MODE",
     "SHARED_CONTEXT_TOKENS",
+    "CHARS_PER_TOKEN",
+    "TURN_TEXT_CHARS",
+    "TURN_CONTEXT_CHARS",
+    "TURN_BETWEEN",
+    "TURN_CHARS",
+    "TURN_TEXT_REFUSED",
+    "TURN_CONTEXT_REFUSED",
+    "turn_whole",
     "SHARED_READ_ROWS",
     "SHARED_RECENT_MESSAGES",
     "SKILL_URI",
@@ -418,6 +429,31 @@ DEFAULT_MODE: Mode = TEAM_MODE
 #: The bound of a history in session mode, in tokens (`shared.approx_tokens`):
 #: past it, what came before the recent messages is read as one shared summary.
 SHARED_CONTEXT_TOKENS = 32000
+#: The characters one token is counted as, with no tokenizer
+#: (`shared.approx_tokens`): what turns a bound in tokens into characters.
+CHARS_PER_TOKEN = 4
+#: The longest text of a turn, in characters: the message as its agent is to
+#: read it, with the lines that say who asks. What `a2a.MAX_TEXT` and
+#: `outside.MAX_TEXT` are.
+TURN_TEXT_CHARS = 32000
+#: The longest context of a turn, in characters: what was said in a shared
+#: session before the message, sent beside the text and never in it. The
+#: bound of session mode, whole: `SHARED_CONTEXT_TOKENS` tokens of
+#: `CHARS_PER_TOKEN` characters. Context is for an agent run as the session's
+#: account: none is sent to an agent of another account (`mentions.outside`).
+TURN_CONTEXT_CHARS = SHARED_CONTEXT_TOKENS * CHARS_PER_TOKEN
+#: What stands between the context and the text in the whole an agent takes.
+TURN_BETWEEN = "\n\n"
+#: The most an agent takes for one turn, in characters: the context, the
+#: text, and what stands between them. Checked in one place (`turn_whole`).
+TURN_CHARS = TURN_CONTEXT_CHARS + len(TURN_BETWEEN) + TURN_TEXT_CHARS
+#: Said of a turn whose text is empty or past `TURN_TEXT_CHARS`.
+TURN_TEXT_REFUSED = "A mention is sent as text, of 1 to {most} characters."
+#: Said of a turn whose context is past `TURN_CONTEXT_CHARS`.
+TURN_CONTEXT_REFUSED = (
+    "The context of a turn is {most} characters at most: this one has {said}. "
+    "Send the newest of it: what is left out is read with team_read."
+)
 #: The messages read in full after the shared summary, at least.
 SHARED_RECENT_MESSAGES = 20
 #: The turns one read of a session-mode history answers at most.
@@ -1086,6 +1122,11 @@ class MentionMetadata(BaseModel):
         The id of their message in S (`MESSAGE_ID`).
     runs_as : RunsAs
         The account the agent named runs as, as the poster was shown it.
+    context : str
+        What was said in a shared session before the message, for an agent
+        run as the session's account: a field of its own, never part of the
+        message's text, `TURN_CONTEXT_CHARS` characters at most
+        (`turn_whole` checks it, and says so in a sentence). ``""`` for none.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -1094,6 +1135,7 @@ class MentionMetadata(BaseModel):
     poster: str = Field(min_length=1, max_length=128)
     message_id: str
     runs_as: RunsAs
+    context: str = ""
 
     @field_validator("mentioned_in")
     @classmethod
@@ -1106,6 +1148,45 @@ class MentionMetadata(BaseModel):
     def _message_id(cls, value: str) -> str:
         """Hold a message's id, as the session keeps it."""
         return AgentPost._message_id(value)
+
+
+def turn_whole(text: str, context: str = "") -> str:
+    """
+    Check the two bounds of a turn, and say the whole its agent takes.
+
+    The one place where they are checked: by who sends a turn
+    (`a2a.mention_call`) and by who takes it (`a2a.answer`), so both sign
+    and read the same whole. The text keeps its own bound whatever the
+    context weighs, and the context its own: neither takes room from the
+    other.
+
+    Parameters
+    ----------
+    text : str
+        The message as its agent is to read it: 1 to `TURN_TEXT_CHARS`
+        characters, the blanks around it apart.
+    context : str
+        What was said before it in a shared session: `TURN_CONTEXT_CHARS`
+        characters at most; ``""`` for none.
+
+    Returns
+    -------
+    str
+        The context, `TURN_BETWEEN`, then the text; the text alone with no
+        context. `TURN_CHARS` characters at most.
+
+    Raises
+    ------
+    ValueError
+        One sentence: `TURN_TEXT_REFUSED` or `TURN_CONTEXT_REFUSED`.
+    """
+    sent = text.strip()
+    before = context.strip()
+    if not sent or len(sent) > TURN_TEXT_CHARS:
+        raise ValueError(TURN_TEXT_REFUSED.format(most=TURN_TEXT_CHARS))
+    if len(before) > TURN_CONTEXT_CHARS:
+        raise ValueError(TURN_CONTEXT_REFUSED.format(most=TURN_CONTEXT_CHARS, said=len(before)))
+    return f"{before}{TURN_BETWEEN}{sent}" if before else sent
 
 
 def mention_extension() -> dict[str, Any]:

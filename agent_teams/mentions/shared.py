@@ -75,6 +75,7 @@ from .contract import (
     AGENT,
     MAX_MENTIONS,
     MAX_POST_CHARS,
+    CHARS_PER_TOKEN,
     SHARED_CONTEXT_TOKENS,
     SHARED_RECENT_MESSAGES,
     same_account,
@@ -161,7 +162,7 @@ FIRST_MEMBER_AWAY = (
 
 def approx_tokens(text: str) -> int:
     """
-    Estimate the tokens of a text, with no tokenizer: four characters a token.
+    Estimate the tokens of a text, with no tokenizer: `CHARS_PER_TOKEN` characters a token.
 
     Parameters
     ----------
@@ -171,9 +172,9 @@ def approx_tokens(text: str) -> int:
     Returns
     -------
     int
-        Its length over four, rounded up.
+        Its length over `CHARS_PER_TOKEN`, rounded up.
     """
-    return (len(text) + 3) // 4
+    return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
 
 
 class ToolLine(BaseModel):

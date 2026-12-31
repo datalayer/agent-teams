@@ -401,3 +401,117 @@ async def test_the_card_says_what_the_route_takes(runtime: Any) -> None:
     assert scheme["scheme"] == "Bearer" and "mention token" in scheme["description"]
     assert "sign-in is refused" in scheme["description"]
     assert agent_audience(MENTIONED).endswith(MENTIONED) and MentionToken.LIFE_S == 60
+
+
+# ---------------------------------------------------------------------------
+# A turn's context: a field of its own, with its own bound
+# ---------------------------------------------------------------------------
+
+
+def test_the_bounds_of_a_turn_are_said_once_and_the_whole_is_their_sum() -> None:
+    from agent_teams.mentions import contract, outside, shared
+
+    assert contract.CHARS_PER_TOKEN == 4
+    assert contract.TURN_CONTEXT_CHARS == contract.SHARED_CONTEXT_TOKENS * contract.CHARS_PER_TOKEN
+    assert contract.TURN_CHARS == (
+        contract.TURN_CONTEXT_CHARS + len(contract.TURN_BETWEEN) + contract.TURN_TEXT_CHARS
+    )
+    # The text keeps the bound it had, on both ways a mention is sent.
+    assert a2a.MAX_TEXT == outside.MAX_TEXT == contract.TURN_TEXT_CHARS == 32000
+    # A context that is the bound of session mode, as it is weighed, fits whole.
+    assert shared.approx_tokens("x" * contract.TURN_CONTEXT_CHARS) == contract.SHARED_CONTEXT_TOKENS
+    whole = contract.turn_whole(
+        " " + "t" * contract.TURN_TEXT_CHARS, "c" * contract.TURN_CONTEXT_CHARS + "\n"
+    )
+    assert len(whole) == contract.TURN_CHARS
+    assert whole.startswith("c") and whole.endswith(contract.TURN_BETWEEN + "t" * 32000)
+    assert contract.turn_whole(" Hello. ") == "Hello."
+
+
+def test_a_text_or_a_context_past_its_bound_is_refused_in_a_sentence() -> None:
+    from agent_teams.mentions import contract
+
+    for text in ("", "  ", "t" * (contract.TURN_TEXT_CHARS + 1)):
+        with pytest.raises(ValueError) as refused:
+            contract.turn_whole(text, "Before.")
+        assert str(refused.value) == "A mention is sent as text, of 1 to 32000 characters."
+    # A long message takes nothing from the context, and a long context nothing from it.
+    with pytest.raises(ValueError) as refused:
+        contract.turn_whole("Hello.", "c" * (contract.TURN_CONTEXT_CHARS + 1))
+    assert str(refused.value) == (
+        "The context of a turn is 128000 characters at most: this one has 128001. "
+        "Send the newest of it: what is left out is read with team_read."
+    )
+
+
+def test_a_context_is_sent_beside_the_text_and_signed_with_it(ring: Ring) -> None:
+    from agent_teams.mentions import contract
+
+    context = "c" * contract.TURN_CONTEXT_CHARS
+    sent = call(ring, context=context)
+    message = sent.body["params"]["message"]
+    # The text part is the message alone; the context is a field of the mention.
+    assert message["parts"] == [{"text": TEXT, "mediaType": "text/plain"}]
+    assert message["metadata"][EXTENSION_URI]["context"] == context
+    claims = jwt.decode(
+        sent.headers["Authorization"].removeprefix("Bearer "), options={"verify_signature": False}
+    )
+    assert MentionToken.from_claims(claims).says(contract.turn_whole(TEXT, context))
+    # None said: the mention is as it was, with no field for it.
+    assert "context" not in call(ring).body["params"]["message"]["metadata"][EXTENSION_URI]
+    with pytest.raises(ValueError, match="128000 characters at most: this one has 128001"):
+        call(ring, context=context + "c")
+
+
+async def test_an_agent_takes_the_context_whole_then_the_text(
+    runtime: Any, ring: Ring, mentions_host: StandInHost
+) -> None:
+    from agent_teams.mentions import contract
+
+    context = "c" * contract.TURN_CONTEXT_CHARS
+    text = "t" * contract.TURN_TEXT_CHARS
+    answered = await post(runtime, call(ring, text=text, context=context))
+    assert answered.status_code == 200, answered.text
+    (ran,) = mentions_host.mentioned
+    assert ran["text"] == context + contract.TURN_BETWEEN + text
+    assert len(ran["text"]) == contract.TURN_CHARS
+
+
+async def test_a_context_changed_on_the_way_or_past_its_bound_is_refused(
+    runtime: Any, ring: Ring, mentions_host: StandInHost
+) -> None:
+    from agent_teams.mentions import contract
+
+    def tampered(sent: MentionCall, context: str) -> MentionCall:
+        body = json.loads(json.dumps(sent.body))
+        body["params"]["message"]["metadata"][EXTENSION_URI]["context"] = context
+        return MentionCall(headers=sent.headers, body=body, expires_at=sent.expires_at)
+
+    answered = await post(runtime, tampered(call(ring, context="Before."), "Something else."))
+    assert answered.status_code == 401
+    assert "signed for another text" in refusal(answered)
+    answered = await post(
+        runtime,
+        tampered(call(ring, message_id="m2"), "c" * (contract.TURN_CONTEXT_CHARS + 1)),
+    )
+    assert "128000 characters at most: this one has 128001" in refusal(answered)
+    assert mentions_host.mentioned == []
+
+
+def test_no_context_crosses_accounts() -> None:
+    import inspect
+
+    from agent_teams.mentions import outside
+
+    # A mention to an agent of another account has its text and no field for a context.
+    assert "context" not in inspect.signature(outside.outside_call).parameters
+    for version in outside.VERSIONS:
+        made = outside.outside_call(
+            version,
+            text=TEXT,
+            session=SESSION,
+            message_id=MESSAGE,
+            poster_uid="user-ada",
+            agent_runs_as={"kind": "organization", "handle": "lab"},
+        )
+        assert '"context"' not in json.dumps(made.body)
