@@ -19,7 +19,7 @@ and wires the functions to MCP. The modes the tools work in are on
 | --- | --- | --- |
 | `team_join` | Makes the caller a member of the session it names, under its invite. An agent the platform runs is a member by the message that names it, and does not call it | `teams:message` |
 | `team_leave` | Ends the caller's membership. Its invite stands | `teams:message` |
-| `team_members` | The members of the session and its mode: each one's name, how it is reached, whether it is present, whether the caller may message it, and in team mode the address of its own session | `teams:read` |
+| `team_members` | The members of the session and its mode: each one's name and emoji, how it is reached, whether it is present, whether the caller may message it, the account it is run as and whether that is the account the session's agent is run as (`same_account`), and in team mode the address of its own session | `teams:read` |
 | `team_read` | Team mode: the messages addressed to the caller, and its own. Session mode: the whole session since the caller's last turn | `teams:read` |
 | `team_status` | Says what the caller is doing: `working`, `idle` or `blocked`. An agent the platform runs also says that its turn waits for a person's approval, and that it goes on (below) | `teams:read`, and `teams:message` for a turn that waits |
 | `team_wait` | Waits for the next message for the caller | `teams:read` |

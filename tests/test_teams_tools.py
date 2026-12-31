@@ -572,6 +572,29 @@ async def test_members_say_the_mode_who_is_present_and_who_may_be_messaged(world
     assert by["@writer"].may_message and by["@writer"].session.startswith(W)
     assert not by["@researcher"].may_message  # itself
     assert not by["@analyst"].may_message  # another account
+    # Whether each is run as the session's account (the kind and the handle), and its emoji:
+    # said of the session and the members this call read, nothing more is asked.
+    mentions = ("@assistant", "@researcher", "@writer", "@analyst")
+    assert [by[name].same_account for name in mentions] == [True, True, True, False]
+    assert by["@writer"].emoji == "" and by["@writer"].run_as == "ada"
+    world.store.add_member(
+        S,
+        Member(
+            agent_uid=X,
+            name="Analyst",
+            mention="@analyst",
+            emoji="📊",
+            runs_as={"kind": "organization", "handle": "ada"},
+        ),
+    )
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    listed = await tools.team_members(team, agent(R), MembersIn(session=S))
+    again = {member.mention: member for member in listed.members}
+    # An organization named as a person is another account.
+    assert again["@analyst"].emoji == "📊" and not again["@analyst"].same_account
+    # The session and its members, once each, whatever the number of members.
+    assert sorted(store.calls) == ["members", "session"]
     # In session mode no agent messages another, and no member session is said.
     shared_out = await tools.team_members(world.team, agent(R), MembersIn(session=S2))
     assert shared_out.mode == "session"

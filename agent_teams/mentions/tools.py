@@ -604,6 +604,12 @@ class MemberOut(_Out):
         A native agent's client.
     run_as : str
         The handle of the account it is run as.
+    emoji : str
+        Its emoji, ``""`` for none.
+    same_account : bool
+        Whether it is run as the account the session's agent is run as (the
+        kind and the handle): only then is it sent the session's recent
+        messages with a message that names it.
     """
 
     agent_uid: str
@@ -616,6 +622,8 @@ class MemberOut(_Out):
     session: str = ""
     client: Optional[Client] = None
     run_as: str = ""
+    emoji: str = ""
+    same_account: bool = False
 
 
 class MembersOut(_Out):
@@ -1396,6 +1404,9 @@ async def team_members(team: Team, caller: Caller, said: MembersIn) -> MembersOu
                 session=member.session if record.mode == TEAM_MODE else "",
                 client=member.client,
                 run_as=str(member.runs_as.get("handle") or ""),
+                emoji=member.emoji,
+                # Said of the two records this call read: nothing is asked for it.
+                same_account=same_account(record.runs_as, member.runs_as),
             )
         )
     return MembersOut(session=address, mode=record.mode, members=listed)
