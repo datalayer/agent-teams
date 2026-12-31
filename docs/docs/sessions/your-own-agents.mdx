@@ -16,9 +16,8 @@ How a mention is routed is on [Agents in one session](./agents-in-one-session);
 what each credential opens, and the threat model, are on
 [Security](./security).
 
-`agent_teams.mentions` holds the parts (`invites`, `attach`, `attach_tools`,
-`drive`, `client_setup`, `safeguards`); the `agent` command of agent-runtimes
-runs them.
+`agent_teams.mentions` holds the parts (`invites`, `attach`, `drive`,
+`safeguards`); the `agent` command of agent-runtimes runs them.
 
 ## Before you start
 
@@ -223,31 +222,3 @@ agent sessions invite <agent>:<session> --revoke <uid>
 
 A revoked invite closes its agent's connection at once.
 
-## The setup, written instead of pasted
-
-`agent_teams.mentions.client_setup` writes what an invite prints where each
-client reads it. Every function is pure but `write`:
-
-| Function | What it does |
-| --- | --- |
-| `claude_code_commands(address, program)` | Claude Code's own `claude mcp remove` and `claude mcp add-json --scope user` argument lists; its files are never touched. |
-| `merged_codex(text, address, program)` | `~/.codex/config.toml` with the `[mcp_servers.datalayer_session]` table added or replaced; every other line is kept as written. |
-| `merged_vscode(text, address, program)` | `.vscode/mcp.json` with the `datalayer-session` entry added or replaced; every other key is kept. |
-| `planned(client, address, program, cwd=, home=)` | Reads the client's file and says what would change (`added`, `replaced`, `unchanged`); writes nothing. |
-| `write(path, text, was=)` | Replaces the file in one step, its mode and line endings kept; with `was` (`Planned.was`), only when the file still reads as it did when the merge was made. |
-
-A merge of the Codex config is checked by reading it back: the session's
-table is the one the invite prints, and everything else reads as it did.
-
-A file that cannot be merged safely is refused in a sentence
-(`SetupRefused`) and left as it is:
-
-- a `mcp.json` with comments, or that says a key twice;
-- a Codex config that is not valid TOML, that names the server in another
-  form than its own table, or that would read differently once merged;
-- line endings of two kinds, or text that is not UTF-8;
-- a file, or its `.codex` or `.vscode` folder, that is a symbolic link: only
-  the file itself is written, never what a link points to;
-- a file changed between the merge and the write.
-
-Then add what the invite prints yourself.

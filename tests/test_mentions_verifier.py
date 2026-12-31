@@ -35,7 +35,7 @@ from agent_teams.mentions.tokens import (
 from agent_teams.mentions.verifier import PublishedKeys, verify, verify_async
 
 from .session_keys import ATTACHED, MENTIONED, OTHER_SESSION, SESSION, StandInSigner, b64, part
-from .test_mentions_tokens import TEXT, attached, mention
+from .test_mentions_tokens import TURN, attached, mention
 
 URL = "https://ai-agents.test/api/ai-agents/v1/keys"
 
@@ -86,7 +86,7 @@ def test_tokens_signed_as_ai_agents_signs_them_are_read(
     }
     read = verify(token, MentionToken, keys=keys, audience=agent_audience(MENTIONED))
     assert (read.poster.uid, read.agent_uid, read.session) == ("user-1", MENTIONED, SESSION)
-    assert read.says(TEXT) and read.expires_at - read.issued_at == 60
+    assert read.signs(**TURN) and read.expires_at - read.issued_at == 60
     assert read.jti == f"team:{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
 
     joined = verify(

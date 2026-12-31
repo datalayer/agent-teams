@@ -319,6 +319,8 @@ export interface BoardItem {
   note: string;
   /** For its holder: the seconds its lease has left. */
   lease_s: number;
+  /** Who its holder waits for, while its lease does not run; `''` for nobody. */
+  waits_for: string;
 }
 
 /** The input of `board_list`, and its output. */

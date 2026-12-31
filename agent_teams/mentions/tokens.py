@@ -10,8 +10,10 @@ presented, with the public halves ai-agents publishes
 (:mod:`agent_teams.mentions.verifier`):
 
 - **the mention token** (`MentionToken`, ``typ`` ``mention+jwt``, 60 s): what
-  a mention carries to the runtime of the agent it names. One agent, one
-  message, one text. Never the poster's own sign-in;
+  a turn carries to the runtime of the agent it names. One agent, one
+  message, one turn: the token says the hash of the whole turn as it is
+  told (`turn_sha256`), so no field of it travels unsigned. Never the
+  poster's own sign-in;
 - **the attached token** (`AttachedToken`, ``typ`` ``attached+jwt``, 5
   minutes): what a person's own agent attached to a session presents to the runtime
   holding it. One session, read and post, bound to the key of the machine it
@@ -36,6 +38,7 @@ not agree with each other.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import math
 import re
 from collections.abc import Mapping
@@ -66,7 +69,9 @@ __all__ = [
     "SCOPE_POST",
     "SCOPE_READ",
     "SESSION_AUDIENCE",
+    "TURN_FORM",
     "TURN_KEY",
+    "TURN_MODES",
     "AttachedToken",
     "MentionToken",
     "Poster",
@@ -77,7 +82,7 @@ __all__ = [
     "agent_audience",
     "mention_key",
     "session_audience",
-    "text_sha256",
+    "turn_sha256",
 ]
 
 # ---------------------------------------------------------------------------
@@ -117,6 +122,25 @@ MAX_JTI_CHARS = 512
 
 #: What a mention's turn id starts with, as the contract says it (``TURN_KEY``).
 TURN_KEY = "team"
+
+#: The form of the hash a mention token says of its turn (`turn_sha256`): the
+#: token's ``mention.form``. A token of another form, or of none, is refused:
+#: a verifier never reads a token that signs less than the whole turn.
+TURN_FORM = 2
+#: The modes a turn is told in.
+TURN_MODES: tuple[str, ...] = ("team", "session")
+#: The fields of a turn that are hashed, in the order they are hashed.
+_TURN_FIELDS: tuple[str, ...] = (
+    "session",
+    "agent_uid",
+    "message_id",
+    "request_id",
+    "mode",
+    "context_id",
+    "deadline",
+    "text",
+    "context",
+)
 
 #: The audiences: a mention token is for one agent, the two others for one session.
 AGENT_AUDIENCE = "urn:datalayer:agent:"
@@ -249,10 +273,69 @@ def session_audience(session: str) -> str:
     return SESSION_AUDIENCE + _matching(session, _ADDRESS, "session", "a session's address")
 
 
-def text_sha256(text: str) -> str:
-    """The hash a mention token says of the mention's text: SHA-256 of its
-    UTF-8 bytes, in hex. The runtime runs the text only when it hashes to it."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def turn_sha256(
+    *,
+    session: str,
+    agent_uid: str,
+    message_id: str,
+    request_id: str,
+    mode: str,
+    text: str,
+    context: str = "",
+    context_id: str = "",
+    deadline: float = 0.0,
+) -> str:
+    """The hash a mention token says of the turn it is signed for (form `TURN_FORM`).
+
+    SHA-256, in hex, of these bytes: the line ``datalayer-team-turn-v2``,
+    then one record per field, in this order: ``session``, ``agent_uid``,
+    ``message_id``, ``request_id``, ``mode``, ``context_id``, ``deadline``,
+    ``text``, ``context``. A record is the field's name, ``:``, the number
+    of bytes of its value in decimal, ``:``, the value in UTF-8, and a line
+    feed. The length before each value means no value can be read as the
+    start of the next field.
+
+    The values are hashed as they are told, with nothing trimmed, folded or
+    normalised: ``session`` and ``agent_uid`` in upper case as the token
+    says them, ``deadline`` as the whole milliseconds of its epoch seconds
+    in decimal (``0`` for none), ``context`` and ``context_id`` empty when
+    the turn has none. The runtime runs a turn only when what it was told
+    hashes to what the token says.
+
+    :raises TokenRefused: With reason ``claims``: a value that is no text
+        (or holds half a character, and so has no bytes), a mode that is
+        none of `TURN_MODES`, a deadline that is no time.
+    """
+    if mode not in TURN_MODES:
+        raise _refuse(f"`mode` is one of {', '.join(TURN_MODES)}.")
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        raise _refuse("`deadline` is not a time in epoch seconds.")
+    if not math.isfinite(deadline) or deadline < 0:
+        raise _refuse("`deadline` is not a time in epoch seconds.")
+    said = {
+        "session": session,
+        "agent_uid": agent_uid,
+        "message_id": message_id,
+        "request_id": request_id,
+        "mode": mode,
+        "context_id": context_id,
+        "deadline": str(round(deadline * 1000)),
+        "text": text,
+        "context": context,
+    }
+    hashed = hashlib.sha256(f"datalayer-team-turn-v{TURN_FORM}\n".encode())
+    for name in _TURN_FIELDS:
+        value = said[name]
+        if not isinstance(value, str):
+            raise _refuse(f"`{name}` is not a text.")
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _refuse(f"`{name}` holds half a character.") from None
+        hashed.update(f"{name}:{len(encoded)}:".encode())
+        hashed.update(encoded)
+        hashed.update(b"\n")
+    return hashed.hexdigest()
 
 
 def mention_key(session: str, message_id: str, agent_uid: str) -> str:
@@ -328,11 +411,18 @@ class MentionToken:
     ``aud``               ``urn:datalayer:agent:<agent_uid>``
     ``sub``               the poster's uid
     ``poster``            ``{uid, name, handle}``
-    ``mention``           ``{session, message_id, agent_uid, text_sha256}``
+    ``mention``           ``{session, message_id, agent_uid, form, turn_sha256}``
     ``runs_as``           the handle of the account the session's agent is run as
     ``verified``          whether ai-agents checked that the poster writes in the session
     ``jti``               the turn's id, ``team:<session>:<message_id>:<agent_uid>``
     ====================  ====================================================
+
+    ``mention.form`` is `TURN_FORM` and ``mention.turn_sha256`` the hash of
+    the whole turn (`turn_sha256`): its text, its context, the request it
+    answers, its mode, its session, the session to continue and its
+    deadline. A token that says another form, none, or the hash of a text
+    alone is refused when it is read: nothing is run on a field no token
+    signed.
     """
 
     TYP: ClassVar[str] = MENTION_TYP
@@ -344,11 +434,13 @@ class MentionToken:
     session: str
     #: The message that names it.
     message_id: str
-    #: The hash of that message's text (`text_sha256`).
-    text_sha256: str
+    #: The hash of the whole turn it is told as (`turn_sha256`).
+    turn_sha256: str
     poster: Poster
     runs_as: str
     verified: bool
+    #: The form of that hash: `TURN_FORM`, and no other.
+    form: int = TURN_FORM
     #: Epoch seconds, read from a verified token; 0 on one not signed yet.
     issued_at: int = 0
     expires_at: int = 0
@@ -357,7 +449,11 @@ class MentionToken:
         _matching(self.agent_uid, _AGENT_UID, "mention.agent_uid", "an agent's ULID")
         _matching(self.session, _ADDRESS, "mention.session", "a session's address")
         _matching(self.message_id, _MESSAGE_ID, "mention.message_id", "a message id")
-        _matching(self.text_sha256, _SHA256_HEX, "mention.text_sha256", "a SHA-256 in hex")
+        _matching(self.turn_sha256, _SHA256_HEX, "mention.turn_sha256", "a SHA-256 in hex")
+        if isinstance(self.form, bool) or self.form != TURN_FORM or not isinstance(self.form, int):
+            raise _refuse(
+                f"`mention.form` is not {TURN_FORM}: the token does not sign the whole turn."
+            )
         if not isinstance(self.poster, Poster):
             raise _refuse("`poster` is missing.")
         _text(self.runs_as, "runs_as")
@@ -371,16 +467,38 @@ class MentionToken:
     def jti(self) -> str:
         return mention_key(self.session, self.message_id, self.agent_uid)
 
-    def says(self, text: str) -> bool:
-        """Whether `text` is the text this token was signed for. What is
-        not a text, or holds half a character and so has no bytes to hash,
-        is not: nothing is raised."""
-        if not isinstance(text, str):
-            return False
+    def signs(
+        self,
+        *,
+        request_id: str,
+        mode: str,
+        text: str,
+        context: str = "",
+        context_id: str = "",
+        deadline: float = 0.0,
+    ) -> bool:
+        """Whether this is the turn the token was signed for: every field of it.
+
+        The session, the agent and the message are the token's own; the
+        rest is what the turn was told with. What cannot be hashed (a value
+        that is no text, a mode that is none, a deadline that is no time)
+        is not the turn: nothing is raised.
+        """
         try:
-            return text_sha256(text) == self.text_sha256
-        except UnicodeEncodeError:
+            told = turn_sha256(
+                session=self.session,
+                agent_uid=self.agent_uid,
+                message_id=self.message_id,
+                request_id=request_id,
+                mode=mode,
+                text=text,
+                context=context,
+                context_id=context_id,
+                deadline=deadline,
+            )
+        except TokenRefused:
             return False
+        return hmac.compare_digest(told, self.turn_sha256)
 
     def claims(self) -> dict[str, Any]:
         """What the signer adds to ``iss``, ``aud``, ``iat``, ``exp`` and ``jti``."""
@@ -395,7 +513,8 @@ class MentionToken:
                 "session": self.session,
                 "message_id": self.message_id,
                 "agent_uid": self.agent_uid,
-                "text_sha256": self.text_sha256,
+                "form": self.form,
+                "turn_sha256": self.turn_sha256,
             },
             "runs_as": self.runs_as,
             "verified": self.verified,
@@ -415,7 +534,8 @@ class MentionToken:
             agent_uid=mention.get("agent_uid"),  # type: ignore[arg-type]
             session=mention.get("session"),  # type: ignore[arg-type]
             message_id=mention.get("message_id"),  # type: ignore[arg-type]
-            text_sha256=mention.get("text_sha256"),  # type: ignore[arg-type]
+            turn_sha256=mention.get("turn_sha256"),  # type: ignore[arg-type]
+            form=mention.get("form"),  # type: ignore[arg-type]
             poster=Poster(poster.get("uid"), poster.get("name"), poster.get("handle")),  # type: ignore[arg-type]
             runs_as=claims.get("runs_as"),  # type: ignore[arg-type]
             verified=claims.get("verified"),  # type: ignore[arg-type]

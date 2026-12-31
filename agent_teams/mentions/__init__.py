@@ -18,9 +18,10 @@ the same way.
 - :mod:`agent_teams.mentions.mentionable` — the agents a poster may name;
 - :mod:`agent_teams.mentions.envelope` — a mention, quoted for the agent it names;
 - :mod:`agent_teams.mentions.relay` — a mention routed, its answer posted back;
-- :mod:`agent_teams.mentions.a2a` — a mention answered over A2A;
+- :mod:`agent_teams.mentions.turns` — a turn told to its agent's runtime,
+  under a mention token that signs the whole of it;
 - :mod:`agent_teams.mentions.invites`, :mod:`~agent_teams.mentions.attach`,
-  :mod:`~agent_teams.mentions.attach_tools`, :mod:`~agent_teams.mentions.drive`
+  :mod:`~agent_teams.mentions.drive`
   — a person's own agent invited into a session, on its sponsor's machine;
 - :mod:`agent_teams.mentions.safeguards` — what holds such an agent in a
   session: its posts per mention and per hour, its presence from its waits;

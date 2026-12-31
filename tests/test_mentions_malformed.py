@@ -44,7 +44,7 @@ from agent_teams.mentions.tokens import (
 from agent_teams.mentions.verifier import PublishedKeys, verify, verify_async
 
 from .session_keys import ATTACHED, SESSION, StandInSigner, b64, part
-from .test_mentions_tokens import JKT, TEXT, attached, mention
+from .test_mentions_tokens import JKT, TURN, attached, mention
 
 NOW = 1_800_000_000
 URL = "https://runtime.test/api/v1/agents/01JAAAAAAAAAAAAAAAAAAAAAAA/messages"
@@ -281,9 +281,9 @@ def test_any_value_in_the_header_or_as_the_claims_is_refused(
 
 def test_a_text_is_the_tokens_or_is_not() -> None:
     token = mention()
-    assert token.says(TEXT)
+    assert token.signs(**TURN)
     for value in VALUES:
-        assert token.says(value) is False
+        assert token.signs(**{**TURN, "text": value}) is False
 
 
 # ---------------------------------------------------------------------------

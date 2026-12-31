@@ -30,19 +30,20 @@ The identifiers said on the wire (`EXTENSION_URI`, `MENTION_OP`,
 `TURN_KEY`, `LATE_KEY`) are said here once: ai-agents, the web page and
 every bridge say the same.
 
-**Over A2A.** ai-agents hands a mention to the agent it names over A2A, for
-its poster (`agent_teams.mentions.a2a`): ``message/send`` or
-``message/stream`` at `A2A_PATH` on the agent's runtime, with a mention
-token ai-agents signs for that one mention (`agent_teams.mentions.tokens`:
-never the poster's own sign-in), the extension activated in the
-`EXTENSIONS_HEADER` header (and the message's ``extensions``), and the mention said in the
-message's ``metadata`` under `EXTENSION_URI` (`MentionMetadata`). The
-message's ``contextId``, when given, is the session the agent last answered
-that poster in, from the same session S: the turn continues it. The answer
-is the task's artifact; the task's ``contextId`` is the agent's session.
-Its card at `CARD_PATH` declares the extension (`mention_extension`).
+**A turn, told.** ai-agents tells the runtime of the agent a message names
+one turn at `TURNS_PATH` (`agent_teams.mentions.turns`), with a mention
+token it signs for the whole of that turn (`agent_teams.mentions.tokens`:
+never the poster's own sign-in). The agent answers with the team tool
+``team_reply``: nothing is read back from the call.
 
-- the route and the header (`A2A_PATH`, `CARD_PATH`, `EXTENSIONS_HEADER`);
+**Over A2A.** An agent hosted elsewhere is sent a mention over A2A
+(`agent_teams.mentions.outside`), the extension activated in the
+`EXTENSIONS_HEADER` header (and the message's ``extensions``), and the
+mention said in the message's ``metadata`` under `EXTENSION_URI`
+(`MentionMetadata`).
+
+- the routes and the header (`TURNS_PATH`, `A2A_PATH`, `CARD_PATH`,
+  `EXTENSIONS_HEADER`);
 - the shape (`MentionMetadata`) and the card's extension (`mention_extension`).
 
 **Attached agents.** A person's own agent (Claude Code, Codex,
@@ -131,6 +132,7 @@ __all__ = [
     "FOR_AGENTS_KEY",
     "FOR_OTHERS_EVENT",
     "A2A_PATH",
+    "TURNS_PATH",
     "CARD_PATH",
     "EXTENSIONS_HEADER",
     "MentionMetadata",
@@ -342,6 +344,9 @@ MENTIONABLE_PATH = "/agents/{agent_uid}/sessions/{session_uid}/mentionable"
 #: The key of the ui socket's ``meta`` op telling an agent at work in a session.
 WORKING_OP = "agent_working"
 
+#: Where the platform tells an agent's runtime one turn of a team, under the API
+#: prefix (`mentions.turns`): the agent answers with ``team_reply``.
+TURNS_PATH = "/agents/{agent_uid}/team/turns"
 #: Where an agent is sent a mention over A2A, under the API prefix: JSON-RPC
 #: ``message/send`` and ``message/stream``.
 A2A_PATH = "/agents/{agent_uid}/a2a/"
@@ -1160,8 +1165,8 @@ def turn_whole(text: str, context: str = "") -> str:
     Check the two bounds of a turn, and say the whole its agent takes.
 
     The one place where they are checked: by who sends a turn
-    (`a2a.mention_call`) and by who takes it (`a2a.answer`), so both sign
-    and read the same whole. The text keeps its own bound whatever the
+    (`turns.turn_call`) and by who takes it, so both hold the same
+    bounds. The text keeps its own bound whatever the
     context weighs, and the context its own: neither takes room from the
     other.
 

@@ -29,9 +29,6 @@ dependencies = [
     # A team run is extended through the reactor and nothing else (MH-F07):
     # its member runners and its orchestrations are contribution points.
     "datalayer_reactor>=1.5.13",
-    # Python 3.10 reads no TOML of its own: a person's Codex config is merged
-    # only when the merge can be read back (`agent_teams.mentions.client_setup`).
-    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.scripts]

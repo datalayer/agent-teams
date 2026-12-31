@@ -35,7 +35,7 @@ nobody:
   the account the agent runs as), tells it the mention quoted under its
   provenance header with S's messages only for an agent of the same account,
   hands it to that agent's runtime with a mention token it signs for that one
-  mention (`a2a.mention_call`: the poster's token goes to ai-agents and no
+  mention (`turns.turn_call`: the poster's token goes to ai-agents and no
   further), and streams back what happens (`working`, `answered`, `refused`, `known`);
 - each answer, once S's own turn is over, is posted into S as a message
   stamped with an `AgentAuthor` (the host's `posting_as`), kept quoted in

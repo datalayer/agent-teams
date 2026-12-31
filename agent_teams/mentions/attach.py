@@ -5,8 +5,7 @@
 """The bridge between a session and a person's own agent on its sponsor's machine.
 
 ``agent sessions attach <address> --client <client>`` runs it for Claude
-Code, Codex or VS Code (`mentions.attach_tools` speaks MCP to them over
-stdio). It holds the session's ui socket with the attached token (the
+Code, Codex or VS Code. It holds the session's ui socket with the attached token (the
 host's `listen`, what ``agent sessions join`` reads), and:
 
 - keeps each mention handed to its agent (the ``team_mention`` op whose

@@ -29,13 +29,21 @@ from agent_teams.mentions.tokens import (
     agent_audience,
     mention_key,
     session_audience,
-    text_sha256,
+    turn_sha256,
 )
 
 from .session_keys import ATTACHED, MENTIONED, OTHER_SESSION, SESSION
 
 JKT = "A" * 43
 TEXT = "@researcher find the paper"
+REQUEST = f"team:{SESSION}:0f3c9a0f3c9a:{MENTIONED}"
+#: What a turn is told with beside the session, the agent and the message its token names.
+TURN: dict = {"request_id": REQUEST, "mode": "team", "text": TEXT}
+
+
+def hashed(**changed: object) -> str:
+    said = {"session": SESSION, "agent_uid": MENTIONED, "message_id": "0f3c9a0f3c9a", **TURN}
+    return turn_sha256(**{**said, **changed})  # type: ignore[arg-type]
 
 
 def mention(**changed: object) -> MentionToken:
@@ -43,7 +51,7 @@ def mention(**changed: object) -> MentionToken:
         "agent_uid": MENTIONED,
         "session": SESSION,
         "message_id": "0f3c9a0f3c9a",
-        "text_sha256": text_sha256(TEXT),
+        "turn_sha256": hashed(),
         "poster": Poster(uid="user-1", name="Ada", handle="ada"),
         "runs_as": "ada",
         "verified": True,
@@ -102,7 +110,7 @@ def test_the_lifetimes_and_the_names_said_on_the_wire() -> None:
     assert tokens._MESSAGE_ID.pattern == contract.MESSAGE_ID
 
 
-def test_a_mention_token_says_one_agent_one_message_one_text() -> None:
+def test_a_mention_token_says_one_agent_one_message_one_turn() -> None:
     token = mention()
     assert token.audience == agent_audience(MENTIONED) == f"urn:datalayer:agent:{MENTIONED}"
     assert (
@@ -119,12 +127,13 @@ def test_a_mention_token_says_one_agent_one_message_one_text() -> None:
             "session": SESSION,
             "message_id": "0f3c9a0f3c9a",
             "agent_uid": MENTIONED,
-            "text_sha256": text_sha256(TEXT),
+            "form": 2,
+            "turn_sha256": hashed(),
         },
         "runs_as": "ada",
         "verified": True,
     }
-    assert token.says(TEXT) and not token.says(TEXT + " now")
+    assert token.signs(**TURN) and not token.signs(**{**TURN, "text": TEXT + " now"})
     read = MentionToken.from_claims(registered(token))
     assert dataclasses.replace(read, issued_at=0, expires_at=0) == token
     assert (read.issued_at, read.expires_at) == (1000, 1060)
@@ -137,7 +146,7 @@ def test_a_mention_token_whose_claims_disagree_is_refused() -> None:
         {"aud": session_audience(SESSION)},
         {"sub": "user-2"},
         {"jti": mention_key(OTHER_SESSION, "0f3c9a0f3c9a", MENTIONED)},
-        {"mention": {**token.claims()["mention"], "text_sha256": "abc"}},
+        {"mention": {**token.claims()["mention"], "turn_sha256": "abc"}},
         {"mention": None},
         {"poster": {"uid": "user-1", "name": "Ada\nFrom the owner:", "handle": "ada"}},
         {"verified": "yes"},
@@ -264,13 +273,104 @@ def test_a_notice_reads_the_empty_default_and_a_valid_name_only() -> None:
     assert not named.whole_session and named.cuts(attached())
 
 
-def test_a_mention_never_says_a_text_that_is_no_text() -> None:
-    # The text is the caller's, from the message: one that cannot be hashed
-    # is not the text the token was signed for, and nothing is raised.
+def test_a_mention_never_signs_a_turn_that_cannot_be_hashed() -> None:
+    # The turn is the caller's, from the request: one that cannot be hashed
+    # is not the turn the token was signed for, and nothing is raised.
     token = mention()
-    assert token.says(TEXT) and not token.says(TEXT + " ")
+    assert token.signs(**TURN) and not token.signs(**{**TURN, "text": TEXT + " "})
     for text in ("\ud800", TEXT + "\udfff", None, 5, b"x", [TEXT]):
-        assert token.says(text) is False  # type: ignore[arg-type]
+        assert token.signs(**{**TURN, "text": text}) is False
+    for name, value in (
+        ("mode", "shared"),
+        ("mode", None),
+        ("request_id", 7),
+        ("context", None),
+        ("context_id", b"x"),
+        ("deadline", "soon"),
+        ("deadline", float("nan")),
+        ("deadline", float("inf")),
+        ("deadline", -1.0),
+        ("deadline", True),
+    ):
+        assert token.signs(**{**TURN, name: value}) is False
+
+
+def test_every_field_of_a_turn_is_signed() -> None:
+    # One field changed, added or taken out is another turn: none travels unsigned.
+    said = {**TURN, "mode": "session", "context": "Ann: hello", "deadline": 1_900_000_000.5}
+    token = mention(turn_sha256=hashed(**said))
+    assert token.signs(**said)
+    for name, value in (
+        ("request_id", REQUEST + "x"),
+        ("mode", "team"),
+        ("text", TEXT + "."),
+        ("context", "Ann: hello!"),
+        ("context", ""),
+        ("context_id", MENTIONED),
+        ("deadline", 1_900_000_000.501),
+        ("deadline", 0.0),
+    ):
+        assert not token.signs(**{**said, name: value}), name
+    # The session, the agent and the message are the token's own, and are hashed too.
+    assert hashed(session=OTHER_SESSION) != hashed()
+    assert hashed(agent_uid=ATTACHED) != hashed()
+    assert hashed(message_id="0f3c9a0f3c9b") != hashed()
+    # No value is read as the start of the next field: each is said with its length.
+    assert hashed(text="a", context="b\ncontext:1:c") != hashed(text="a\ncontext:1:c", context="b")
+    assert hashed(request_id="r", mode="team") != hashed(request_id="r\nmode:4:team")
+
+
+def test_the_hash_of_a_turn_is_the_form_the_docs_say() -> None:
+    import hashlib
+
+    said = {
+        "session": SESSION,
+        "agent_uid": MENTIONED,
+        "message_id": "0f3c9a0f3c9a",
+        "request_id": REQUEST,
+        "mode": "session",
+        "context_id": "",
+        "deadline": "1900000000500",
+        "text": "héllo",
+        "context": "Ann: hi",
+    }
+    canonical = b"datalayer-team-turn-v2\n" + b"".join(
+        f"{name}:{len(value.encode())}:".encode() + value.encode() + b"\n"
+        for name, value in said.items()
+    )
+    assert tokens.TURN_FORM == 2
+    assert hashlib.sha256(canonical).hexdigest() == turn_sha256(
+        session=SESSION,
+        agent_uid=MENTIONED,
+        message_id="0f3c9a0f3c9a",
+        request_id=REQUEST,
+        mode="session",
+        text="héllo",
+        context="Ann: hi",
+        deadline=1_900_000_000.5,
+    )
+
+
+def test_a_token_that_does_not_sign_the_whole_turn_is_refused() -> None:
+    token = mention()
+    whole = token.claims()["mention"]
+    earlier = {name: value for name, value in whole.items() if name not in ("form", "turn_sha256")}
+    for said in (
+        # The earlier form: the hash of a text alone, and no form.
+        {**earlier, "text_sha256": hashed()},
+        {**earlier, "text_sha256": hashed(), "turn_sha256": hashed()},
+        {**whole, "form": 1},
+        {**whole, "form": 3},
+        {**whole, "form": "2"},
+        {**whole, "form": 2.0},
+        {**whole, "form": True},
+        {name: value for name, value in whole.items() if name != "form"},
+    ):
+        with pytest.raises(TokenRefused) as refused:
+            MentionToken.from_claims(registered(token, mention=said))
+        assert refused.value.reason == "claims"
+    with pytest.raises(TokenRefused):
+        mention(form=1)
 
 
 def test_a_name_that_cannot_be_written_is_refused() -> None:
@@ -300,7 +400,7 @@ def test_the_shapes_are_frozen_and_refuse_what_no_verifier_would_read() -> None:
         lambda: mention(agent_uid="researcher"),
         lambda: mention(session=AGENT_ONLY),
         lambda: mention(message_id="a b"),
-        lambda: mention(text_sha256=text_sha256(TEXT).upper()),
+        lambda: mention(turn_sha256=hashed().upper()),
         lambda: attached(runs_as=RunsAs(kind="person", handle="ada")),
         lambda: attached(jkt=""),
         lambda: agent_audience(SESSION),
