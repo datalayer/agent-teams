@@ -373,9 +373,13 @@ async def test_a_lease_never_runs_while_the_item_waits_for_a_person(board: Board
     board.world.clock.at += 7 * 86_400
     assert not await boards.lease_lapsed(board.team, item.item_id)
     assert not await boards.lease_ending(board.team, item.item_id)
+    # Whoever lists the board reads who it waits for.
+    (listed,) = await board.listed()
+    assert (listed.state, listed.waits_for) == ("in_progress", "ann")
     resumed = await boards.item_resumed(board.team, item.item_id)
     # It has what it had left.
     assert resumed is not None and resumed.lease_until == board.world.clock.at + 1200
+    assert [shown.waits_for for shown in await board.listed()] == [""]
     assert (await board.finish(RESEARCHER, item.item_id, result="Done.")).state == "done"
     assert await boards.item_resumed(board.team, item.item_id) is None
     assert await boards.item_waiting(board.team, item.item_id, "ann") is None

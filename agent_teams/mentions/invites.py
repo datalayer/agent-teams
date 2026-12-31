@@ -27,7 +27,6 @@ with an assertion by the machine key. No token is kept on disk.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -45,9 +44,7 @@ __all__ = [
     "approve",
     "ask_to_join",
     "asked",
-    "attach_args",
     "attached_agents",
-    "client_configs",
     "invite",
     "invites",
     "key_path",
@@ -57,7 +54,6 @@ __all__ = [
     "revoke",
     "set_attached",
     "token",
-    "toml_string",
     "use_transport",
 ]
 
@@ -69,9 +65,6 @@ PENDING = 409
 
 #: A transport standing in for ai-agents in a test; ``None`` for the network.
 _TRANSPORT: Optional[Any] = None
-
-#: The name a person's own agent's config gives the session's MCP server.
-SERVER_NAME = "datalayer-session"
 
 
 class InvitesRefused(RuntimeError):
@@ -529,154 +522,3 @@ async def remove_attached(token: str, uid: str) -> None:
         The attached agent's ULID.
     """
     await _call(token, "DELETE", f"/attached/{uid.upper()}")
-
-
-# --- what is pasted into a person's own agent -------------------------------------------
-
-
-#: How TOML writes the characters a basic string may not hold as they are.
-_TOML_SHORT = {
-    "\b": "\\b",
-    "\t": "\\t",
-    "\n": "\\n",
-    "\f": "\\f",
-    "\r": "\\r",
-    '"': '\\"',
-    "\\": "\\\\",
-}
-
-
-def toml_string(text: str) -> str:
-    """
-    Write a text as a TOML basic string, which reads back as the text.
-
-    A quote and a backslash are escaped, a control character is written
-    ``\\uXXXX`` (or its short form), and every other character as it is:
-    TOML holds any character, and has no escape in two halves, which is how
-    JSON writes one past U+FFFF.
-
-    Parameters
-    ----------
-    text : str
-        The text: a program's path, an argument.
-
-    Returns
-    -------
-    str
-        The string, quoted.
-
-    Raises
-    ------
-    ValueError
-        The text holds half a character (a lone surrogate), which no TOML
-        document can.
-    """
-    written = []
-    for character in text:
-        point = ord(character)
-        if character in _TOML_SHORT:
-            written.append(_TOML_SHORT[character])
-        elif point < 0x20 or point == 0x7F:
-            written.append(f"\\u{point:04X}")
-        elif 0xD800 <= point <= 0xDFFF:
-            raise ValueError("A text with half a character in it is no TOML string.")
-        else:
-            written.append(character)
-    return f'"{"".join(written)}"'
-
-
-def attach_args(address: str, client: str) -> List[str]:
-    """What follows ``agent`` to start the bridge: an address and a client, no secret."""
-    return ["sessions", "attach", address.upper(), "--client", client]
-
-
-def client_configs(address: str, client: str, program: str = "agent") -> Dict[str, str]:
-    """
-    The paste-ready configs that start the bridge in a person's own agent.
-    They hold the session's address and nothing secret: the bridge joins
-    with the key of the machine it runs on, once its sponsor approved it.
-
-    Parameters
-    ----------
-    address : str
-        The session, ``<AGENT_ULID>:<SESSION_ULID>``.
-    client : str
-        The agent invited.
-    program : str
-        The ``agent`` program, as it is run on the sponsor's machine.
-
-    Returns
-    -------
-    dict
-        By title, the text to paste: the Claude Code command and its channel
-        start, the Codex ``config.toml`` block, the VS Code ``mcp.json``
-        entry, the OpenCode ``opencode.json`` entry (a local server under
-        ``mcp.servers``, its command and arguments in one list) and the
-        Cursor ``mcp.json`` entry (under ``mcpServers``); the client's own
-        first.
-    """
-    claude = (
-        f"claude mcp add --scope user --transport stdio {SERVER_NAME} -- "
-        f"{program} {' '.join(attach_args(address, 'claude-code'))}\n"
-        "# Mentions pushed into the open session (Claude Code channels, research preview):\n"
-        f"claude --dangerously-load-development-channels server:{SERVER_NAME}"
-    )
-    codex = (
-        f"# ~/.codex/config.toml\n[mcp_servers.{SERVER_NAME.replace('-', '_')}]\n"
-        f"command = {toml_string(program)}\n"
-        f"args = [{', '.join(toml_string(arg) for arg in attach_args(address, 'codex'))}]\n"
-        "tool_timeout_sec = 120"
-    )
-    vscode = json.dumps(
-        {
-            "servers": {
-                SERVER_NAME: {
-                    "type": "stdio",
-                    "command": program,
-                    "args": attach_args(address, "copilot"),
-                }
-            }
-        },
-        indent=2,
-    )
-    opencode = json.dumps(
-        {
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {
-                "servers": {
-                    SERVER_NAME: {
-                        "type": "local",
-                        "command": [program, *attach_args(address, "opencode")],
-                    }
-                }
-            },
-        },
-        indent=2,
-    )
-    cursor = json.dumps(
-        {
-            "mcpServers": {
-                SERVER_NAME: {
-                    "type": "stdio",
-                    "command": program,
-                    "args": attach_args(address, "cursor"),
-                }
-            }
-        },
-        indent=2,
-    )
-    configs = {
-        "Claude Code": claude,
-        "Codex (config.toml)": codex,
-        "VS Code (.vscode/mcp.json)": vscode,
-        "OpenCode (opencode.json)": opencode,
-        "Cursor (~/.cursor/mcp.json)": cursor,
-    }
-    first = {
-        "codex": "Codex (config.toml)",
-        "copilot": "VS Code (.vscode/mcp.json)",
-        "opencode": "OpenCode (opencode.json)",
-        "cursor": "Cursor (~/.cursor/mcp.json)",
-    }
-    lead = first.get(client, "Claude Code")
-    return {lead: configs[lead], **{k: v for k, v in configs.items() if k != lead}}

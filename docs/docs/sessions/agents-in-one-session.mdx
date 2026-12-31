@@ -92,8 +92,9 @@ not run.
    that moment. Each `(S, message, agent)` is claimed once. The mention is
    quoted under its provenance header (`envelope.quoted_for_model`). A
    mention token is signed for that one mention.
-5. **The mention goes over A2A** to the runtime of the agent named, all the
-   agents of a message at once, over one shared client.
+5. **The turn is told** to the runtime of the agent named
+   (`POST /api/v1/agents/{agent_uid}/team/turns`), all the agents of a
+   message at once, over one shared client.
 6. **The agent's runtime runs the turn** in a session of the agent's own,
    opened for the poster, with `runs_on: {kind: "session", address: S}`. The
    account the agent is run as pays, under its own rules.
@@ -127,43 +128,37 @@ Two cases stay on the runtime of S and never reach the relay service:
   one runs its turn there, once per `(S, message, agent)`, in a session of
   the agent's own.
 
-## The A2A extension
+## A turn told to a runtime
 
-Between runtimes, a mention is an A2A message with one extension. It is not
-a protocol of its own.
+Between the platform and a runtime, a turn is one call. It is not a
+protocol of its own.
+
+- **The call.** `POST /api/v1/agents/{agent_uid}/team/turns`
+  (`contract.TURNS_PATH`) takes one JSON object: the session and its mode,
+  the request `team_reply` answers, the message, its text, the context of
+  a shared session, the agent's own session to continue in team mode, and
+  the deadline (`turns.TeamTurn`).
+- **The credential.** `Authorization: Bearer <mention token>` and nothing
+  else. The token signs the whole turn: a field changed, added or taken
+  out on the way is refused. See
+  [A turn told to a runtime](../protocols/team-session-tokens#a-turn-told-to-a-runtime).
+- **The answer.** Nothing is read back from the call: the agent answers
+  with the team tool `team_reply`, and says a turn that waits for a person
+  with `team_status` (see [The team tools](./team-tools)).
+- **Once.** The token's `jti` is `team:<S>:<message id>:<agent uid>`: a
+  token presented twice runs nothing.
+- **Refusals** before a turn are one sentence, with their status.
+
+An agent hosted elsewhere is sent a mention over A2A with one extension
+(`agent_teams.mentions.outside`):
 
 ```text
 https://datalayer.ai/extensions/agent-teams/v1
 ```
 
-- **The card.** `GET /api/v1/agents/{agent_uid}/a2a/.well-known/agent-card.json`
-  declares the extension in `capabilities.extensions`, required
-  (`contract.mention_extension`).
-- **The call.** `POST /api/v1/agents/{agent_uid}/a2a/` takes JSON-RPC
-  `message/send` and `message/stream`, with the extension activated in the
-  `A2A-Extensions` header or in the message's `extensions`.
-- **The metadata.** `metadata[EXTENSION_URI]` holds `mentioned_in` (S's
-  address), `poster` (the person's uid), `message_id` and `runs_as` (the
-  account S's agent is run as). The mention's text is the message's text
-  parts.
-- **The credential.** `Authorization: Bearer <mention token>` and nothing
-  else. See [A mention over A2A](../protocols/team-session-tokens#a-mention-over-a2a).
-- **`contextId`.** When given, it is the session the agent last answered
-  that person in from S: the turn continues it. One the runtime no longer
-  holds is replaced by a new session.
-- **The answer.** A task whose `contextId` is the agent's session:
-  `completed` with the answer as its one text artifact, or `failed` with the
-  reason as its status message. `message/stream` says the task `working` as
-  soon as the session is open.
-- **Once.** The message id and the token's `jti` are
-  `team:<S>:<message id>:<agent uid>`. A mention signed again for a turn
-  that ran is answered the original turn, with `replayed: true` in the
-  task's metadata.
-- **Refusals** before a turn are JSON-RPC errors in one sentence.
-
 The identifiers said on the wire are constants of
-`agent_teams.mentions.contract`, said once: `EXTENSION_URI`, `A2A_PATH`,
-`CARD_PATH`, `EXTENSIONS_HEADER`, the ui socket ops `MENTION_OP`
+`agent_teams.mentions.contract`, said once: `TURNS_PATH`, `EXTENSION_URI`,
+`EXTENSIONS_HEADER`, the ui socket ops `MENTION_OP`
 (`team_mention`) and `WORKING_OP` (`agent_working`), and the keys
 `TURN_KEY` and `LATE_KEY`. The TypeScript twin is in agent-runtimes
 (`src/portable/teamMentions.ts`).
@@ -425,6 +420,6 @@ with (`posting_as`), the working line (`tell_working`), credentials
 withheld (`redact`), turns run once (`Turns`), the agents attached to a
 session (`attached_mentionables`, `deliver_attached`), its own agents never
 deployed (`agents_here`, `one_here`), where the session keys are published
-(`session_keys_url`), the agents it is the deployment of (`runs_agent`),
-and a mention's turn (`mention_turn`). Without a host nothing runs
+(`session_keys_url`) and the agents it is the deployment of (`runs_agent`).
+Without a host nothing runs
 (`NotHosted`).

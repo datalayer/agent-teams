@@ -756,6 +756,8 @@ class ItemOut(_Out):
         Who held it before it was given back.
     lease_s : int
         For its holder: the seconds its lease has left.
+    waits_for : str
+        Who its holder waits for, while its lease does not run; ``""`` for nobody.
     """
 
     item_id: str
@@ -772,6 +774,7 @@ class ItemOut(_Out):
     result: str = ""
     note: str = ""
     lease_s: int = 0
+    waits_for: str = ""
 
 
 class BoardListOut(_Out):
@@ -990,6 +993,7 @@ def _shown(team: Team, item: Item, caller: Caller, now: float) -> ItemOut:
         result=item.result,
         note=item.note,
         lease_s=max(0, lease),
+        waits_for=item.waits_for,
     )
 
 
@@ -1135,9 +1139,7 @@ async def _tell_ready(
     await asyncio.gather(*(_hand(team, record, item, by, caller) for item in acted))
 
 
-async def _then(
-    team: Team, record: SessionRecord, item: Item, caller: Optional[Caller]
-) -> None:
+async def _then(team: Team, record: SessionRecord, item: Item, caller: Optional[Caller]) -> None:
     """In session mode, hand the item that runs after one that ended."""
     order = list(item.then)
     if not order:

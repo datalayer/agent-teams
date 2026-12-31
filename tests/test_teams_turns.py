@@ -475,3 +475,29 @@ async def test_team_mode_writes_no_line_and_reads_nothing_more(world: World) -> 
     claims = [named for name, named in store.calls if name == "claim"]
     assert [(named["place"], named["after"]) for named in claims] == [("", ""), ("", "")]
     assert world.store._turn == {} and world.store._line == {}
+
+
+# --- a deadline closed by its timer and by the message that finds it ------------------------------
+
+
+@pytest.mark.parametrize("late", range(12))
+async def test_a_deadline_closed_by_its_timer_and_by_a_message_at_once_is_told_once(
+    world: World,  # noqa: F811
+    late: int,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    team = dataclasses.replace(world.team, store=Stepped(world.store))
+
+    async def timer() -> None:
+        # The timer comes ``late`` steps after the message.
+        for _ in range(late):
+            await _Yield()
+        await tools.overdue(team, turn_key(S2, "m1", W))
+
+    await asyncio.gather(
+        timer(), tools.person_said(team, person("bob"), S2, "@researcher check", "m2")
+    )
+    # Whichever closes it, its sender is told once and what follows it runs once.
+    assert world.deliverer.refusals == [(S2, person().key, "@writer did not answer in time.")]
+    assert _started(world) == [W, R]

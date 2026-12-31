@@ -54,6 +54,14 @@ a turn past its time that nobody closed) is free at its holder's deadline:
 the next claim says so (`Claimed.lapsed`) and what follows that turn is run
 first. No turn runs beside another.
 
+**A deadline is closed once.** A message whose answer did not come by its
+deadline is closed by whoever finds it first: the timer of the deadline,
+the message that finds a shared session's place past its time, another
+process. `TeamStore.close` decides between them in one step, and answers
+the record to one of them alone: its sender is told once. What is closed
+is the deadline as it stands (`Request.closed`): a deadline renewed since
+is closed in its turn.
+
 `MemoryStore` and `MemoryPresence` hold everything in one process: what a
 test uses, and what a server with one process may.
 """
@@ -370,6 +378,10 @@ class Request(BaseModel):
     warned : float
         The deadline its member was told the end of
         (`contract.EVENT_TURN_ENDING`), so it is told once per deadline.
+    closed : float
+        The deadline it was closed at for want of an answer
+        (`TeamStore.close`), so its sender is told once per deadline; 0 for
+        one never closed. Written by the store alone.
     progress : int
         The progress posts its member made before its answer.
     person : str
@@ -411,6 +423,7 @@ class Request(BaseModel):
     deadline: float = 0.0
     left: float = 0.0
     warned: float = 0.0
+    closed: float = 0.0
     progress: int = 0
     person: str = ""
     in_line: bool = False
@@ -700,6 +713,27 @@ class TeamStore(Protocol):
         A message answered or refused leaves the line it waited in. The
         place it holds in a shared session stays its own until it is
         handed on (`claim` with ``after``, `turn_after`).
+        """
+        ...
+
+    def close(self, request_id: str, *, now: float) -> Awaitable[Optional[Request]]:
+        """Close a message whose answer did not come by its deadline, once, in one step.
+
+        The step answers the record, with ``closed`` set to its deadline,
+        when the message is held, neither answered nor refused, not in
+        line, waits for nobody's answer, is at its deadline or past it
+        (``now``), and was not closed at that deadline before
+        (``closed`` is not its ``deadline``). ``None`` otherwise, and
+        nothing is written.
+
+        The check and the write of ``closed`` are one step: of two calls
+        that come at once, on one process or on two, one is answered the
+        record and the other ``None``. A store over a network writes
+        ``closed`` on the condition that the record is as it was read (its
+        version), and answers ``None`` when another write came first and
+        closed it. Nothing else changes: the state, the place the turn
+        holds in a shared session and the line are left as they are. It is
+        the one read of the record a deadline costs.
         """
         ...
 
@@ -1415,6 +1449,34 @@ class MemoryStore:
             if self._queued.get(key):
                 self._event(key).set()
         return marked
+
+    async def close(self, request_id: str, *, now: float) -> Optional[Request]:
+        """
+        Close a message whose answer did not come by its deadline, once.
+
+        Parameters
+        ----------
+        request_id : str
+            Its id.
+        now : float
+            The time, in seconds.
+
+        Returns
+        -------
+        Request or None
+            The record, closed at its deadline, for the one call that
+            closes it; ``None`` for a message not held, answered, refused,
+            in line, waiting for somebody's answer, not due, or closed at
+            this deadline before.
+        """
+        held = self._requests.get(request_id)
+        if held is None or held.state in ("answered", "refused") or held.in_line:
+            return None
+        if held.waits_for or now < held.deadline or held.closed == held.deadline:
+            return None
+        closed = held.model_copy(update={"closed": held.deadline})
+        self._requests[request_id] = closed
+        return closed
 
     async def wait_answer(self, request_id: str, seconds: float) -> Optional[Request]:
         """

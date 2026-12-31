@@ -572,6 +572,29 @@ async def test_members_say_the_mode_who_is_present_and_who_may_be_messaged(world
     assert by["@writer"].may_message and by["@writer"].session.startswith(W)
     assert not by["@researcher"].may_message  # itself
     assert not by["@analyst"].may_message  # another account
+    # Whether each is run as the session's account (the kind and the handle), and its emoji:
+    # said of the session and the members this call read, nothing more is asked.
+    mentions = ("@assistant", "@researcher", "@writer", "@analyst")
+    assert [by[name].same_account for name in mentions] == [True, True, True, False]
+    assert by["@writer"].emoji == "" and by["@writer"].run_as == "ada"
+    world.store.add_member(
+        S,
+        Member(
+            agent_uid=X,
+            name="Analyst",
+            mention="@analyst",
+            emoji="📊",
+            runs_as={"kind": "organization", "handle": "ada"},
+        ),
+    )
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    listed = await tools.team_members(team, agent(R), MembersIn(session=S))
+    again = {member.mention: member for member in listed.members}
+    # An organization named as a person is another account.
+    assert again["@analyst"].emoji == "📊" and not again["@analyst"].same_account
+    # The session and its members, once each, whatever the number of members.
+    assert sorted(store.calls) == ["members", "session"]
     # In session mode no agent messages another, and no member session is said.
     shared_out = await tools.team_members(world.team, agent(R), MembersIn(session=S2))
     assert shared_out.mode == "session"
@@ -1290,3 +1313,174 @@ async def test_a_session_and_its_members_are_read_for_the_caller_of_the_call(wor
     world.clock.at += MENTION_DEADLINE_S + 1
     await tools.overdue(team, turn_key(S, "m1", R))
     assert sorted(store.readers, key=lambda read: read[0]) == [("member", None), ("session", None)]
+
+
+# --- a deadline is closed once --------------------------------------------------------------------
+
+
+async def test_a_deadline_told_twice_tells_its_sender_once(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # Two that close it at once (two timers, a timer told again), then a third later.
+    await asyncio.gather(
+        tools.overdue(world.team, request_id), tools.overdue(world.team, request_id)
+    )
+    await tools.overdue(world.team, request_id)
+    assert world.deliverer.refusals == [(S, person().key, "@researcher did not answer in time.")]
+
+
+async def test_in_session_mode_the_message_that_finds_a_deadline_and_its_timer_tell_it_once(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # A message finds the place past its time and closes it; the timer of the deadline comes after.
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    await tools.overdue(world.team, turn_key(S2, "m1", W))
+    assert world.deliverer.refusals == [(S2, person().key, "@writer did not answer in time.")]
+    # What followed the writer's turn ran once.
+    assert _started(world) == [W, R]
+
+
+async def test_closing_a_deadline_costs_no_call_more_and_what_is_not_due_is_one_call(
+    world: World,
+) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    await tools.overdue(team, request_id)
+    assert store.calls == ["close"] and world.deliverer.refusals == []
+    store.calls.clear()
+    world.clock.at += MENTION_DEADLINE_S + 1
+    await tools.overdue(team, request_id)
+    assert sorted(store.calls) == ["close", "member", "session"]
+    store.calls.clear()
+    await tools.overdue(team, request_id)
+    assert store.calls == ["close"] and len(world.deliverer.refusals) == 1
+
+
+async def test_a_turn_closed_by_a_server_that_stopped_before_its_handover_still_gives_its_place(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # Closed, and the server stopped before it handed the place on.
+    closed = await world.store.close(turn_key(S2, "m1", W), now=world.clock.at)
+    assert closed is not None and closed.closed == closed.deadline
+    assert await world.store.close(turn_key(S2, "m1", W), now=world.clock.at) is None
+    # The next message finds it: the place is handed on, and nothing is told a second time.
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    assert _started(world) == [W, R] and world.deliverer.refusals == []
+
+
+async def test_a_deadline_renewed_after_it_was_closed_is_closed_again(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += MENTION_DEADLINE_S + 1
+    await tools.overdue(world.team, request_id)
+    # The turn stops on an approval, and goes on: it has a deadline of its own again.
+    await tools.waiting(world.team, request_id, "ann")
+    world.clock.at += 5
+    await tools.overdue(world.team, request_id)
+    assert len(world.deliverer.refusals) == 1
+    resumed = await tools.resumed(world.team, request_id)
+    assert resumed is not None
+    await world.store.mark(request_id, deadline=world.clock.at + 30)
+    world.clock.at += 31
+    await tools.overdue(world.team, request_id)
+    assert len(world.deliverer.refusals) == 2
+
+
+# --- a turn that waits for a person's approval says so itself -------------------------------------
+
+
+async def test_an_agent_says_its_turn_waits_for_a_person_and_that_it_goes_on(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += 100
+    blocked = StatusIn(session=S, status="blocked", request_id=request_id, waits_for=" @ann ")
+    out = await tools.team_status(world.team, agent(R), blocked)
+    assert (out.status, out.waits_for) == ("blocked", "@ann")
+    held = await world.store.request(request_id)
+    assert held is not None and (held.waits_for, held.left) == ("@ann", MENTION_DEADLINE_S - 100)
+    assert task_state(held) == "input_required"
+    # A day passes on the approval: its deadline closes nothing, and said again nothing changes.
+    world.clock.at += 86_400
+    await tools.overdue(world.team, request_id)
+    await tools.team_status(world.team, agent(R), blocked)
+    assert world.deliverer.refusals == []
+    going = StatusIn(session=S, status="working", request_id=request_id)
+    out = await tools.team_status(world.team, agent(R), going)
+    assert (out.status, out.waits_for, out.answer_within_s) == (
+        "working",
+        "",
+        MENTION_DEADLINE_S - 100,
+    )
+    held = await world.store.request(request_id)
+    assert held is not None and not held.waits_for
+    assert held.deadline == world.clock.at + MENTION_DEADLINE_S - 100
+    # Said again, the turn keeps the time it has.
+    world.clock.at += 50
+    out = await tools.team_status(world.team, agent(R), going)
+    assert out.answer_within_s == MENTION_DEADLINE_S - 150
+    assert world.presence.status(S, R) == "working"
+
+
+async def test_a_status_of_a_turn_is_one_read_and_one_write_and_a_plain_one_is_neither(
+    world: World,
+) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    await tools.team_status(team, agent(R), StatusIn(session=S, status="working"))
+    assert store.calls == []
+    await tools.team_status(
+        team,
+        agent(R),
+        StatusIn(session=S, status="blocked", request_id=request_id, waits_for="@ann"),
+    )
+    assert store.calls == ["request", "mark"]
+    store.calls.clear()
+    await tools.team_status(
+        team, agent(R), StatusIn(session=S, status="working", request_id=request_id)
+    )
+    assert store.calls == ["request", "mark"]
+
+
+async def test_a_status_of_a_turn_is_refused_before_anything_changes(world: World) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+
+    def said(status: str, **how: str) -> StatusIn:
+        return StatusIn(session=S, status=status, **how)
+
+    read_only = agent(R, scopes=frozenset({"teams:read"}))
+    for caller, status, why in (
+        (agent(R), said("idle", request_id=request_id), "status"),
+        (agent(R), said("blocked", request_id=request_id), "status"),
+        (agent(R), said("working", request_id=request_id, waits_for="@ann"), "status"),
+        (agent(R), said("blocked", waits_for="@ann"), "no_request"),
+        (read_only, said("blocked", request_id=request_id, waits_for="@ann"), "scope"),
+    ):
+        assert (await refused(tools.team_status(team, caller, status))).why == why
+    await tools.team_join(world.team, native(), JoinIn(session=S))
+    stops = said("blocked", request_id=request_id, waits_for="@ann")
+    assert (await refused(tools.team_status(team, native(), stops))).why == "native"
+    # Nothing was read for any of them, and no status was kept or told.
+    assert store.calls == [] and world.presence.status(S, R) is None
+    # A message of another member, one in line, and one answered.
+    other = said("blocked", request_id=request_id, waits_for="@ann")
+    assert (await refused(tools.team_status(team, agent(W), other))).why == "not_yours"
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    in_line = StatusIn(
+        session=S2, status="blocked", request_id=turn_key(S2, "m2", R), waits_for="@ann"
+    )
+    assert (await refused(tools.team_status(team, agent(R), in_line))).why == "in_line"
+    await tools.team_reply(
+        world.team, agent(R), ReplyIn(session=S, request_id=request_id, text="Done.")
+    )
+    assert (await refused(tools.team_status(team, agent(R), other))).why == "answered"
+    held = await world.store.request(request_id)
+    assert held is not None and not held.waits_for
+    with pytest.raises(ValidationError):
+        StatusIn(session=S, status="blocked", request_id=request_id, waited="@ann")

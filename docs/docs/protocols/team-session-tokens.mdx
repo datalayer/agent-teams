@@ -21,8 +21,9 @@ Every one has the header `{"alg": "EdDSA", "kid": "ai-agents-session-v<N>", "typ
 and the claims `iss` (`ai-agents`), `aud` (one string), `iat`, `exp` and `jti`.
 The public keys are a JWKS at `GET /api/ai-agents/v1/keys`.
 
-**What is in use.** The mention token: every mention relayed to an agent's
-runtime carries one, and that route takes nothing else. The attached token,
+**What is in use.** The mention token: every turn told to an agent's
+runtime carries one, signed for the whole turn, and that route takes
+nothing else. The attached token,
 with the proofs of the machine key: it is what a person's own agent joins
 with (`agent sessions attach`), and the runtime holding the session checks
 it locally (`agent_teams.mentions.presented`). The revocation notice is
@@ -42,14 +43,14 @@ nothing beyond the standard library.
 `agent_teams.mentions.tokens` is the one place that says the claim names, the
 audiences and the lifetimes. Each shape is a frozen dataclass.
 
-**`MentionToken`** — what a mention carries to the mentioned agent's runtime.
-It is never the poster's own sign-in.
+**`MentionToken`** — what a turn carries to the runtime of the agent it is
+for. It is never the poster's own sign-in.
 
 | Claim | Says |
 | --- | --- |
 | `sub` | The poster's uid |
 | `poster` | `{uid, name, handle}` |
-| `mention` | `{session, message_id, agent_uid, text_sha256}` |
+| `mention` | `{session, message_id, agent_uid, form, turn_sha256}`: `form` is `2`, and `turn_sha256` the hash of the whole turn (see [A turn told to a runtime](#a-turn-told-to-a-runtime)) |
 | `runs_as` | The handle of the account the session's agent is run as |
 | `verified` | Whether ai-agents checked that the poster writes in the session |
 | `jti` | The id of the mention's turn, `team:<session>:<message_id>:<agent_uid>`: presented twice, it is a replay |
@@ -85,8 +86,9 @@ keys = PublishedKeys(ai_agents_url + KEYS_PATH)  # one per process
 mention = await verify_async(
     token, MentionToken, keys=keys, audience=agent_audience(agent_uid)
 )
-if not mention.says(text):
-    ...  # refuse: the token was signed for other words
+if not mention.signs(request_id=request_id, mode=mode, text=text, context=context,
+                     context_id=context_id, deadline=deadline):
+    ...  # refuse: the token was signed for another turn
 ```
 
 `verify` and `verify_async` answer the shape or raise `TokenRefused`, whose
@@ -115,8 +117,9 @@ What is refused:
   character, a line break or half a character (a lone surrogate): `claims`;
 - JSON nested deeper than the parser reads: `malformed`.
 
-`mention.says(text)` answers `False` for anything that is not the text the
-token was signed for, a text that cannot be hashed included.
+`mention.signs(...)` answers `False` for anything that is not the turn the
+token was signed for, every field of it, a value that cannot be hashed
+included (see [A turn told to a runtime](#a-turn-told-to-a-runtime)).
 
 Whether a `jti` was seen before is yours to say.
 
@@ -136,56 +139,116 @@ millisecond, and a thousand of them make one key read. `verify_async` runs the
 check in line and the rare key read in a thread, so the event loop never waits
 on the network.
 
-## A mention over A2A
+## A turn told to a runtime
 
-A mention is handed to the runtime of the agent it names over A2A
-(`POST /api/v1/agents/{agent_uid}/a2a/`, `agent_teams.mentions.a2a`). The one
-credential of that call is the mention token, in
-`Authorization: Bearer <mention token>`. The poster's own sign-in is not sent
-to that runtime, and that route does not accept one.
+ai-agents tells the runtime of the agent a message names one turn
+(`POST /api/v1/agents/{agent_uid}/team/turns`, `contract.TURNS_PATH`,
+`agent_teams.mentions.turns`), and reads nothing back: the agent answers
+with the team tool `team_reply`. The one credential of that call is the
+mention token, in `Authorization: Bearer <mention token>`. The poster's own
+sign-in is not sent to that runtime, and that route does not accept one.
 
-**Sending** (ai-agents). `mention_call` builds the headers and the body from
-the mention and a signer, ai-agents' own `sign_session_token`:
+The body is one JSON object, `turns.TeamTurn`; a field it does not have is
+refused.
+
+| Field | Says |
+| --- | --- |
+| `session` | The session the message was sent in, `<AGENT_ULID>:<SESSION_ULID>` |
+| `mode` | `team` or `session` |
+| `request_id` | What `team_reply` answers |
+| `message_id` | The message of the session |
+| `text` | The message, as the agent reads it |
+| `context` | Session mode alone: what the agent has not read of the session; `""` otherwise |
+| `context_id` | Team mode alone: the agent's own session to continue; `""` opens one |
+| `deadline` | When its answer is late, in epoch seconds; `0` for none said |
+
+**The token signs the whole turn.** Its `mention` claim says
+`form` (`2`, `tokens.TURN_FORM`) and `turn_sha256`: the SHA-256, in hex, of
+the turn in this canonical form (`tokens.turn_sha256`):
+
+```text
+datalayer-team-turn-v2\n
+session:<bytes>:<value>\n
+agent_uid:<bytes>:<value>\n
+message_id:<bytes>:<value>\n
+request_id:<bytes>:<value>\n
+mode:<bytes>:<value>\n
+context_id:<bytes>:<value>\n
+deadline:<bytes>:<value>\n
+text:<bytes>:<value>\n
+context:<bytes>:<value>\n
+```
+
+| Rule | |
+| --- | --- |
+| A record | The field's name, `:`, the number of bytes of its value in decimal, `:`, the value in UTF-8, a line feed (`0x0A`). The length means no value is read as the start of the next field |
+| The order | Fixed, as above: every field is there, an empty one with length `0` |
+| The values | As they are told, with nothing trimmed, folded or normalised. `session` and `agent_uid` in upper case, as the token says them. `agent_uid` is the agent the token is for (its `aud`) |
+| `deadline` | The whole milliseconds of its epoch seconds, in decimal: `round(deadline * 1000)`; `0` for none |
+| The form | `mention.form` is `2`. A token with another form, with none, or with the earlier `text_sha256` (the hash of a text alone) is refused when its claims are read (`TokenRefused`, `claims`): there is no reading of a turn whose fields no token signed |
+
+So a turn of which one field was changed on the way, added or taken out
+is not the turn that was signed.
+
+**Sending** (ai-agents). `turn_call` builds the headers and the body from
+the turn and a signer, ai-agents' own `sign_session_token`. The body is
+posted as it is: what is hashed is what is sent.
 
 ```python
-from agent_teams.mentions.a2a import mention_call
+from agent_teams.mentions.contract import TURNS_PATH
 from agent_teams.mentions.tokens import Poster
+from agent_teams.mentions.turns import turn_call
 
-call = mention_call(
+call = turn_call(
     sign_session_token,
-    agent_uid=agent_uid,                 # the agent mentioned
+    agent_uid=agent_uid,                 # the agent the turn is for
     session=address,                     # <AGENT_ULID>:<SESSION_ULID>
+    mode="team",                         # or "session"
+    request_id=request.id,               # what team_reply answers
     message_id=message_id,
-    text=quoted,                         # what the agent reads: the token's hash is of it
+    text=quoted,                         # what the agent reads
     poster=Poster(uid=uid, name=name, handle=handle),
-    agent_runs_as={"kind": "organization", "handle": "lab"},
     runs_as="ada",                       # the account the session's agent is run as
     verified=True,
-    context_id=previous_session_uid,     # "" to open one
+    context="",                          # session mode: what the agent has not read
+    context_id=previous_session_uid,     # team mode: "" to open one
+    deadline=request.deadline,
 )
+url = api + TURNS_PATH.format(agent_uid=agent_uid)
 await client.post(url, json=call.body, headers=call.headers)
 ```
 
-**Receiving** (the runtime). `answer` verifies the token with ai-agents'
-published keys, then checks that it is for the route's agent, that this
-runtime is that agent's deployment, that the message's metadata and text are
-the ones it was signed for, and that it was not presented before. The session
-is opened for the poster the token names. A refusal is one sentence:
+**Receiving** (the runtime). The token is verified with ai-agents'
+published keys, the body is read as a `TeamTurn`, and the turn runs only
+when the token was signed for every field of it:
+
+```python
+from agent_teams.mentions.tokens import MentionToken, agent_audience
+from agent_teams.mentions.turns import TeamTurn, signs
+from agent_teams.mentions.verifier import verify_async
+
+mention = await verify_async(
+    token, MentionToken, keys=keys, audience=agent_audience(agent_uid)
+)
+turn = TeamTurn.model_validate(body)
+if not signs(mention, turn):
+    ...  # 401: the token was signed for another turn
+```
 
 | Refused | Status |
 | --- | --- |
-| No token, a person's sign-in, a token that does not verify or has expired | 401 |
-| The message's metadata or text are not the ones the token was signed for | 401 |
+| No token, a person's sign-in, a token that does not verify, has expired, or does not sign the whole turn | 401 |
+| A turn of which any field is not the one the token was signed for | 401 |
 | A token for another agent | 403 |
 | An agent this runtime is not the deployment of | 404 |
 | A token presented already | 409 |
 | The runtime was not told where ai-agents publishes its keys | 503 |
 
-A session a mention opened holds no sign-in of the poster: a tool that acts
+A session a turn opened holds no sign-in of the poster: a tool that acts
 in the poster's name is refused there, and the agent works with what the
 account it is run as gives it.
 
-A runtime that hosts the mentions says two things more in its `Host`
+A runtime that takes turns says two things in its `Host`
 (`agent_teams.mentions.host`): `session_keys_url()`, ai-agents' URL followed
 by `/api/ai-agents/v1/keys`, and `runs_agent(agent_uid)`.
 

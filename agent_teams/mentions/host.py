@@ -33,8 +33,8 @@ from typing import (
     Type,
 )
 
-from .contract import AgentWorking, AttachedMention, Mentionable, MentionMetadata
-from .tokens import KEYS_PATH, MentionToken
+from .contract import AgentWorking, AttachedMention, Mentionable
+from .tokens import KEYS_PATH
 
 __all__ = [
     "HOST_GROUP",
@@ -135,9 +135,7 @@ class Host(Protocol):
         """Stamp what is kept inside the block with ``author``."""
         ...
 
-    def tell_working(
-        self, live: Any, working: Optional[AgentWorking], *, uid: str = ""
-    ) -> None:
+    def tell_working(self, live: Any, working: Optional[AgentWorking], *, uid: str = "") -> None:
         """Tell the session an agent is at work on a mention; ``None`` with its ``uid`` ends it."""
         ...
 
@@ -159,9 +157,7 @@ class Host(Protocol):
 
     # --- the agents of this runtime never deployed -------------------------------------
 
-    def agents_here(
-        self, live: Any, caller: Any, listed: Set[str]
-    ) -> List[Mentionable]:
+    def agents_here(self, live: Any, caller: Any, listed: Set[str]) -> List[Mentionable]:
         """Say the runtime's own agents its owner may mention, none of ``listed``; in memory."""
         ...
 
@@ -200,11 +196,7 @@ class Host(Protocol):
         """Hand a mention to an attached agent; ``False`` when it is away or cannot take it."""
         ...
 
-    # --- a mention sent over A2A ---------------------------------------------------------
-
-    def card_app(self, agent_uid: str) -> Any:
-        """Say the agent as its card names it (``name``, ``description``, ``version``, ``tags``)."""
-        ...
+    # --- a turn told under a mention token ------------------------------------------------
 
     def session_keys_url(self) -> str:
         """Say where ai-agents publishes its session public keys: its base
@@ -214,25 +206,6 @@ class Host(Protocol):
     def runs_agent(self, agent_uid: str) -> bool:
         """Whether this runtime is the deployment of this agent: a mention
         token for any other agent is refused here."""
-        ...
-
-    def mention_turn(
-        self,
-        agent_uid: str,
-        request: Any,
-        mention: MentionToken,
-        said: MentionMetadata,
-        text: str,
-        context_id: str,
-        event_id: str,
-    ) -> Awaitable[Any]:
-        """Run the mention's turn for its poster: the turn's AG-UI stream, or the HTTP refusal.
-
-        ``mention`` is the verified mention token, and the one thing that
-        says who the poster is (``mention.poster``): the session is opened
-        for them from it. ``request`` carries no sign-in of theirs and is
-        never authorized as a person.
-        """
         ...
 
 
