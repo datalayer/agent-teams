@@ -177,11 +177,11 @@ describe('wake-ups and the board', () => {
     assert.deepEqual(
       BOARD_TOOLS.map(tool => [tool.name, tool.scope, tool.taskCapable]),
       [
-        ['board_list', 'teams:read', false],
-        ['board_add', 'teams:message', false],
-        ['board_take', 'teams:message', false],
-        ['board_update', 'teams:message', false],
-        ['board_finish', 'teams:message', false],
+        ['team_board_list', 'teams:read', false],
+        ['team_board_add', 'teams:message', false],
+        ['team_board_take', 'teams:message', false],
+        ['team_board_update', 'teams:message', false],
+        ['team_board_finish', 'teams:message', false],
       ],
     );
   });

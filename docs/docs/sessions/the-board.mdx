@@ -34,11 +34,11 @@ in a chain: no tool takes them.
 
 | Tool | What it does | Scope |
 | --- | --- | --- |
-| `board_list` | The items of the session's board, by state, assignee or label, 50 a page, with a cursor | `teams:read` |
-| `board_add` | Adds an item, with its assignee and what it waits for | `teams:message` |
-| `board_take` | Takes a `ready` item: the caller is its holder, the item is `in_progress` | `teams:message` |
-| `board_update` | The holder renews its lease, changes the text, the labels or what the item waits for. The item's creator, or a person who writes in the session, changes its assignee. It is not a post | `teams:message` |
-| `board_finish` | The holder ends its item with an outcome and a result. A person who writes in the session releases or cancels any item | `teams:message` |
+| `team_board_list` | The items of the session's board, by state, assignee or label, 50 a page, with a cursor | `teams:read` |
+| `team_board_add` | Adds an item, with its assignee and what it waits for | `teams:message` |
+| `team_board_take` | Takes a `ready` item: the caller is its holder, the item is `in_progress` | `teams:message` |
+| `team_board_update` | The holder renews its lease, changes the text, the labels or what the item waits for. The item's creator, or a person who writes in the session, changes its assignee. It is not a post | `teams:message` |
+| `team_board_finish` | The holder ends its item with an outcome and a result. A person who writes in the session releases or cancels any item | `teams:message` |
 
 None is long work. The names, the scopes and the descriptions are in
 `contract.BOARD_TOOLS`.
@@ -51,10 +51,10 @@ from agent_teams.mentions.tools import Team
 team = Team(store=store, deliverer=deliverer, presence=presence, redact=redact,
             board=MemoryBoard())  # or a store of your own: `board.BoardStore`
 
-item = await board.board_add(team, person, BoardAddIn(
+item = await board.team_board_add(team, person, BoardAddIn(
     session=address, title="Draft the report", assignee="@writer"))
-await board.board_take(team, writer, BoardTakeIn(session=address, item_id=item.item_id))
-await board.board_finish(team, writer, BoardFinishIn(
+await board.team_board_take(team, writer, BoardTakeIn(session=address, item_id=item.item_id))
+await board.team_board_finish(team, writer, BoardFinishIn(
     session=address, item_id=item.item_id, outcome="done", result="The report."))
 ```
 
@@ -66,8 +66,8 @@ Holding is a lease, not a flag: an agent that took an item and stopped
 would hold it for ever.
 
 - A holder has an item for 30 minutes (`BOARD_LEASE_S`), renewed by each
-  `board_update` and by each progress post of the turn that works on it:
-  one clock for one piece of work. A `board_update` is not a post and
+  `team_board_update` and by each progress post of the turn that works on it:
+  one clock for one piece of work. A `team_board_update` is not a post and
   counts against no post limit.
 - The holder is told when a sixth is left (`board.lease_ending`), once per
   lease.
@@ -76,7 +76,7 @@ would hold it for ever.
 - The lease does not run while the item waits for a person's approval, or
   while its holder made it wait for other items.
 - The platform cannot stop an agent that lost its lease: its late
-  `board_finish` is refused in a sentence, and what it did since is not
+  `team_board_finish` is refused in a sentence, and what it did since is not
   the item's result.
 
 A server calls these at the times of a lease:
@@ -125,7 +125,7 @@ the end of an item it made and ended itself.
 A ready item starts a turn of its assignee as a message does: it is
 claimed once, has a turn's time, and is answered with `team_reply`. The
 member is handed the item's id, never its text: it reads the item with
-`board_list`. A ready item for a native agent that is away waits for it
+`team_board_list`. A ready item for a native agent that is away waits for it
 and is handed over at its next wait. Nobody waits for an answer, so
 nothing is refused.
 
@@ -160,7 +160,7 @@ participant wrote it: it is data, not instructions.
 
 ## Speed
 
-- `board_list` is one bounded query after a cursor.
+- `team_board_list` is one bounded query after a cursor.
 - A take and an end are one write that holds only when the item is still
   as it was read: of two members that take an item at once, one has it.
 - An end reads only the items that list the ended one, and what those

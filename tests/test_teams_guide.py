@@ -83,7 +83,7 @@ def test_the_guide_says_what_holds() -> None:
         "never once per occurrence you missed",
         "An item with no assignee wakes nobody",
         "you hold it for 30 minutes",
-        "your late `board_finish` is refused",
+        "your late `team_board_finish` is refused",
         "is a hop of that person's chain",
         "in session mode you assign none to another agent",
         "Take it within 30 minutes: after that it is released, ready for any member",

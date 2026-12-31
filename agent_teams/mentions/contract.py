@@ -491,11 +491,11 @@ TEAM_WAKE = "team_wake"
 TEAM_STOP = "team_stop"
 
 #: The tools of a session's board (`mentions.board`).
-BOARD_LIST = "board_list"
-BOARD_ADD = "board_add"
-BOARD_TAKE = "board_take"
-BOARD_UPDATE = "board_update"
-BOARD_FINISH = "board_finish"
+BOARD_LIST = "team_board_list"
+BOARD_ADD = "team_board_add"
+BOARD_TAKE = "team_board_take"
+BOARD_UPDATE = "team_board_update"
+BOARD_FINISH = "team_board_finish"
 
 #: The event a member follows to be told of a message for it or of the
 #: answer to one it sent, the one that says what a member is doing, the one
@@ -551,7 +551,7 @@ WAKE_NOTE_CHARS = 1000
 #: The wake-ups one tick of the scheduler fires at most: the rest are due at the next.
 WAKE_DUE_ROWS = 100
 
-#: How long a holder has an item, in seconds: renewed by each ``board_update``.
+#: How long a holder has an item, in seconds: renewed by each ``team_board_update``.
 BOARD_LEASE_S = 1800
 #: How long before a lease's end its holder is told (`EVENT_LEASE_ENDING`): a sixth of it.
 BOARD_LEASE_ENDING_S = BOARD_LEASE_S // 6
@@ -562,7 +562,7 @@ BOARD_DONE_DAYS = 30
 #: The labels of one item at most, and the items one item waits for at most.
 BOARD_LABELS = 10
 BOARD_BLOCKED_BY = 10
-#: The items one ``board_list`` answers at most.
+#: The items one ``team_board_list`` answers at most.
 BOARD_ROWS = 50
 #: The longest title of an item.
 BOARD_TITLE_CHARS = 200
@@ -1004,7 +1004,7 @@ BOARD_TOOLS: tuple[TeamTool, ...] = (
         scope=SCOPE_MESSAGE,
         description=(
             f"Take a ready item: you are its holder for {BOARD_LEASE_S // 60} minutes, "
-            f"renewed by each board_update and each progress post of your turn, and "
+            f"renewed by each team_board_update and each progress post of your turn, and "
             f"the item is in progress."
         ),
     ),
