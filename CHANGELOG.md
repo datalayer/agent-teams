@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 1.1.17
+
+- **A message that names the session's own agent and another agent runs both.** In 1.1.16 the own agent of a deployed agent stayed silent when named with another one (`@team-pydantic and @researcher: …`): a runtime knows its agent by its spec's id and name, not by the name its deployment is mentioned under, and ai-agents lists the own agent in no row. ai-agents now says that name beside its rows (`own: [mention, …]` in the answer of `/sessions/{address}/mentionable`), read by `mentionable.own_listed_for` and offered to nobody (`mentionable.OWN`). And `relay.addressed` leaves the own agent out only when every name of the message is another agent's: a name nobody here is typed as may be its own, so it answers, and the other agents named are run as before.
+
 ## 1.1.16
 
 - **A message that mentions only other agents no longer runs the session's own agent** (`relay.addressed(live, text, caller) -> Addressed`). A host asks it before it runs the session's own agent: `elsewhere` is true for a person's message whose names are other agents' alone (one the poster may mention, or an attached or invited agent that is away, refused in its sentence). The host then keeps the message, relays it, says `contract.FOR_OTHERS_EVENT` (`team.for_others`, `{message_id}`) in the run and calls no model for its own agent, which answered every message before ("That question is for @researcher"), one model call with the whole conversation each time. A message that names nobody, that names the session's own agent (by its id, its name, or the name ai-agents lists it under: `mentionable.own_listed_for`), a plain `@word`, anybody's post but a person's and a session a mention opened stay the session's own agent's. Who may be mentioned not read: the session's own agent answers.

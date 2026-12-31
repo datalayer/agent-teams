@@ -153,10 +153,24 @@ async def _ask_ai_agents(address: str, bearer: str) -> List[Mentionable]:
             detail
             or f"ai-agents did not say who may be mentioned ({answered.status_code}).",
         )
-    agents = (answered.json() or {}).get("agents")
+    said = answered.json() or {}
+    agents = said.get("agents")
     if not isinstance(agents, list):
         raise NotListed(503, "ai-agents did not say who may be mentioned.")
-    return agents
+    # What the poster types the session's own agent as, said apart from the
+    # rows: kept beside them as rows of its own reach, nobody is offered.
+    own = said.get("own")
+    return [
+        *agents,
+        *(
+            cast(
+                Mentionable,
+                {"agent_uid": "", "name": "", "mention": str(mention), "reach": OWN},
+            )
+            for mention in (own if isinstance(own, list) else [])
+            if mention
+        ),
+    ]
 
 
 async def _listed(live: Any, caller: Any) -> List[Mentionable]:
@@ -180,6 +194,10 @@ async def _listed(live: Any, caller: Any) -> List[Mentionable]:
     _LISTED[keyed] = (now, rows)
     return list(rows)
 
+
+#: How the name of a session's own agent is kept among the rows read
+#: (``reach``): never listed, never run by a mention (`own_listed_for`).
+OWN = "own"
 
 #: How ai-agents marks an agent invited into the session (``reach``): never
 #: run, only told away when it is not present here (`invited_for`).
@@ -222,8 +240,9 @@ async def own_listed_for(live: Any, caller: Any) -> Set[str]:
     What ai-agents types a session's own agent as, compared form (`names.mention_key`).
 
     Read from the answer `mentionable_for` read (held `LISTED_SECONDS`):
-    nothing more is asked. `mentionable_for` never lists S's own agent; a
-    message that names it is its own to answer (`relay.addressed`).
+    nothing more is asked. ai-agents says it beside its rows (``own``), in
+    no row of them: `mentionable_for` never lists S's own agent; a message
+    that names it is its own to answer (`relay.addressed`).
 
     Parameters
     ----------
@@ -235,7 +254,7 @@ async def own_listed_for(live: Any, caller: Any) -> Set[str]:
     Returns
     -------
     set of str
-        Empty when ai-agents lists no row for it.
+        Empty when ai-agents says no name for it.
     """
     if getattr(caller, "kind", "") not in ("person", "local"):
         return set()
@@ -243,7 +262,10 @@ async def own_listed_for(live: Any, caller: Any) -> Set[str]:
     return {
         mention_key(str(row.get("mention") or ""))
         for row in await _listed(live, caller)
-        if str(row.get("agent_uid") or "").upper() == own and row.get("mention")
+        if row.get("mention")
+        and (
+            row.get("reach") == OWN or str(row.get("agent_uid") or "").upper() == own
+        )
     }
 
 
@@ -275,7 +297,8 @@ async def mentionable_for(live: Any, caller: Any) -> List[Mentionable]:
     said = [
         row
         for row in await _listed(live, caller)
-        if row["agent_uid"] != live.agent_uid and row.get("reach") != INVITED
+        if row["agent_uid"] != live.agent_uid
+        and row.get("reach") not in (INVITED, OWN)
     ]
     taken: Set[str] = {row["mention"] for row in said}
     listed = {str(row["agent_uid"]).upper() for row in said}
