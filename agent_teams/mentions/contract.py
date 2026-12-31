@@ -911,7 +911,12 @@ TEAM_TOOLS: tuple[TeamTool, ...] = (
     TeamTool(
         name=TEAM_STATUS,
         scope=SCOPE_READ,
-        description="Say what you are doing: working, idle or blocked.",
+        description=(
+            "Say what you are doing: working, idle or blocked. An agent the platform "
+            "runs also says that its turn waits for a person's approval (blocked, with "
+            "request_id and waits_for) and that it goes on (working, with request_id): "
+            "the turn's time does not run between the two."
+        ),
     ),
     TeamTool(
         name=TEAM_WAIT,

@@ -1365,3 +1365,99 @@ async def test_a_deadline_renewed_after_it_was_closed_is_closed_again(world: Wor
     world.clock.at += 31
     await tools.overdue(world.team, request_id)
     assert len(world.deliverer.refusals) == 2
+
+
+# --- a turn that waits for a person's approval says so itself -------------------------------------
+
+
+async def test_an_agent_says_its_turn_waits_for_a_person_and_that_it_goes_on(world: World) -> None:
+    request_id = await _asked(world)
+    world.clock.at += 100
+    blocked = StatusIn(session=S, status="blocked", request_id=request_id, waits_for=" @ann ")
+    out = await tools.team_status(world.team, agent(R), blocked)
+    assert (out.status, out.waits_for) == ("blocked", "@ann")
+    held = await world.store.request(request_id)
+    assert held is not None and (held.waits_for, held.left) == ("@ann", MENTION_DEADLINE_S - 100)
+    assert task_state(held) == "input_required"
+    # A day passes on the approval: its deadline closes nothing, and said again nothing changes.
+    world.clock.at += 86_400
+    await tools.overdue(world.team, request_id)
+    await tools.team_status(world.team, agent(R), blocked)
+    assert world.deliverer.refusals == []
+    going = StatusIn(session=S, status="working", request_id=request_id)
+    out = await tools.team_status(world.team, agent(R), going)
+    assert (out.status, out.waits_for, out.answer_within_s) == (
+        "working",
+        "",
+        MENTION_DEADLINE_S - 100,
+    )
+    held = await world.store.request(request_id)
+    assert held is not None and not held.waits_for
+    assert held.deadline == world.clock.at + MENTION_DEADLINE_S - 100
+    # Said again, the turn keeps the time it has.
+    world.clock.at += 50
+    out = await tools.team_status(world.team, agent(R), going)
+    assert out.answer_within_s == MENTION_DEADLINE_S - 150
+    assert world.presence.status(S, R) == "working"
+
+
+async def test_a_status_of_a_turn_is_one_read_and_one_write_and_a_plain_one_is_neither(
+    world: World,
+) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    await tools.team_status(team, agent(R), StatusIn(session=S, status="working"))
+    assert store.calls == []
+    await tools.team_status(
+        team,
+        agent(R),
+        StatusIn(session=S, status="blocked", request_id=request_id, waits_for="@ann"),
+    )
+    assert store.calls == ["request", "mark"]
+    store.calls.clear()
+    await tools.team_status(
+        team, agent(R), StatusIn(session=S, status="working", request_id=request_id)
+    )
+    assert store.calls == ["request", "mark"]
+
+
+async def test_a_status_of_a_turn_is_refused_before_anything_changes(world: World) -> None:
+    request_id = await _asked(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+
+    def said(status: str, **how: str) -> StatusIn:
+        return StatusIn(session=S, status=status, **how)
+
+    read_only = agent(R, scopes=frozenset({"teams:read"}))
+    for caller, status, why in (
+        (agent(R), said("idle", request_id=request_id), "status"),
+        (agent(R), said("blocked", request_id=request_id), "status"),
+        (agent(R), said("working", request_id=request_id, waits_for="@ann"), "status"),
+        (agent(R), said("blocked", waits_for="@ann"), "no_request"),
+        (read_only, said("blocked", request_id=request_id, waits_for="@ann"), "scope"),
+    ):
+        assert (await refused(tools.team_status(team, caller, status))).why == why
+    await tools.team_join(world.team, native(), JoinIn(session=S))
+    stops = said("blocked", request_id=request_id, waits_for="@ann")
+    assert (await refused(tools.team_status(team, native(), stops))).why == "native"
+    # Nothing was read for any of them, and no status was kept or told.
+    assert store.calls == [] and world.presence.status(S, R) is None
+    # A message of another member, one in line, and one answered.
+    other = said("blocked", request_id=request_id, waits_for="@ann")
+    assert (await refused(tools.team_status(team, agent(W), other))).why == "not_yours"
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    in_line = StatusIn(
+        session=S2, status="blocked", request_id=turn_key(S2, "m2", R), waits_for="@ann"
+    )
+    assert (await refused(tools.team_status(team, agent(R), in_line))).why == "in_line"
+    await tools.team_reply(
+        world.team, agent(R), ReplyIn(session=S, request_id=request_id, text="Done.")
+    )
+    assert (await refused(tools.team_status(team, agent(R), other))).why == "answered"
+    held = await world.store.request(request_id)
+    assert held is not None and not held.waits_for
+    with pytest.raises(ValidationError):
+        StatusIn(session=S, status="blocked", request_id=request_id, waited="@ann")

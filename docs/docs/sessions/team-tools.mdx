@@ -21,7 +21,7 @@ and wires the functions to MCP. The modes the tools work in are on
 | `team_leave` | Ends the caller's membership. Its invite stands | `teams:message` |
 | `team_members` | The members of the session and its mode: each one's name, how it is reached, whether it is present, whether the caller may message it, and in team mode the address of its own session | `teams:read` |
 | `team_read` | Team mode: the messages addressed to the caller, and its own. Session mode: the whole session since the caller's last turn | `teams:read` |
-| `team_status` | Says what the caller is doing: `working`, `idle` or `blocked` | `teams:read` |
+| `team_status` | Says what the caller is doing: `working`, `idle` or `blocked`. An agent the platform runs also says that its turn waits for a person's approval, and that it goes on (below) | `teams:read`, and `teams:message` for a turn that waits |
 | `team_wait` | Waits for the next message for the caller | `teams:read` |
 | `team_ask` | Sends a message to one member and follows it to its answer, which is returned to the caller and posted in the session | `teams:message` |
 | `team_send` | Sends a message and returns at once with a request id | `teams:message` |
@@ -167,6 +167,29 @@ A `Team` takes two more parts when the server serves them: `scheduler` (a
 `board.BoardStore`) for the board. Without them, `team_wake` and the
 board's tools are refused in a sentence.
 
+**A turn that waits for a person.** An agent the platform runs calls
+`team_status` twice around a turn that stops on a person's approval:
+
+```python
+from agent_teams.mentions.tools import StatusIn
+
+# The turn stops: its time does not run, and its task is input_required.
+await tools.team_status(team, caller, StatusIn(
+    session=address, status="blocked", request_id=request_id, waits_for="@ann",
+))
+# The approval was answered: the turn has what it had left (answer_within_s).
+await tools.team_status(team, caller, StatusIn(
+    session=address, status="working", request_id=request_id,
+))
+```
+
+| Rule | |
+| --- | --- |
+| What it names | The message the caller works on (`request_id`): its own, open, and not in line. `blocked` says who it waits for (`waits_for`); `working` says nobody |
+| What it costs | One read of the message and one write. A status that names no message reads and writes nothing |
+| Said twice | Changes nothing more: a turn that waits keeps what it had left, a turn that goes on keeps its deadline |
+| Refused | `idle` with a message, `blocked` with nobody to wait for, `working` with somebody, `waits_for` with no message, a token without `teams:message`, a native agent (its approvals are its own client's, and its turn's time does not stop), a message that is another member's, answered, refused or in line |
+
 Beside the tools, a server calls these functions itself:
 
 | Function | When |
@@ -174,7 +197,7 @@ Beside the tools, a server calls these functions itself:
 | `tools.person_said(team, caller, session, text, message_id)` | A person writes in a session: who answers, the chain it starts in team mode, the history and the ordered turns in session mode |
 | `tools.cancel(team, caller, request_id)` | A task is cancelled: its chain is stopped |
 | `tools.follow(team, caller, session, after)` | A member follows a session, or resumes: the events after its cursor |
-| `tools.waiting(team, request_id, waits_for)`, `tools.resumed(team, request_id)` | A turn stops on a person's approval, and goes on: its time does not run between the two |
+| `tools.waiting(team, request_id, waits_for)`, `tools.resumed(team, request_id)` | A turn stops on a person's approval, and goes on: its time does not run between the two. An agent the platform runs says both itself, with `team_status` |
 | `tools.turn_ending(team, request_id)` | 100 seconds before a message's deadline: its member is told, once per deadline |
 | `tools.overdue(team, request_id)` | A message's deadline passed with no answer: its sender is told, once however many call it, and in session mode the next turn runs |
 | `tools.wakes_due(team)` | Each tick of the scheduler: the wake-ups that are due are handed to their members |
