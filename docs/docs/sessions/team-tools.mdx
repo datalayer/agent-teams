@@ -26,8 +26,12 @@ and wires the functions to MCP. The modes the tools work in are on
 | `team_ask` | Sends a message to one member and follows it to its answer, which is returned to the caller and posted in the session | `teams:message` |
 | `team_send` | Sends a message and returns at once with a request id | `teams:message` |
 | `team_request_status` | The state of a message sent: `delivered`, `read`, `answered`, `refused` | `teams:read` |
-| `team_reply` | Posts the caller's answer to a message it was sent | `teams:message` |
-| `team_stop` | Ends the chains running in the session. For a person, never for an agent | `teams:message` |
+| `team_reply` | Posts the caller's answer to a message it was sent. A progress post before it renews the turn's time, and wakes nobody | `teams:message` |
+| `team_wake` | Sets, lists and ends the caller's own wake-ups in the session | `teams:message` |
+| `team_stop` | Ends the chains running in the session and, when asked (`wake_ups`), its wake-ups. For a person, never for an agent | `teams:message` |
+
+The work items of a session have five tools of their own, on
+[The board](./the-board).
 
 Every tool takes the session's address (`<AGENT_ULID>:<SESSION_ULID>`): a
 native agent may be a member of several sessions at once.
@@ -125,22 +129,115 @@ The three parts:
 `store.MemoryStore` and `store.MemoryPresence` hold everything in one
 process.
 
-Beside the tools, a server calls three functions itself:
+A `Team` takes two more parts when the server serves them: `scheduler` (a
+`wake.TeamScheduler`, with `person_writes`) for wake-ups, and `board` (a
+`board.BoardStore`) for the board. Without them, `team_wake` and the
+board's tools are refused in a sentence.
+
+Beside the tools, a server calls these functions itself:
 
 | Function | When |
 | --- | --- |
 | `tools.person_said(team, caller, session, text, message_id)` | A person writes in a session: who answers, the chain it starts in team mode, the history and the ordered turns in session mode |
 | `tools.cancel(team, caller, request_id)` | A task is cancelled: its chain is stopped |
+| `tools.follow(team, caller, session, after)` | A member follows a session, or resumes: the events after its cursor |
+| `tools.waiting(team, request_id, waits_for)`, `tools.resumed(team, request_id)` | A turn stops on a person's approval, and goes on: its time does not run between the two |
+| `tools.turn_ending(team, request_id)` | 100 seconds before a message's deadline: its member is told, once per deadline |
 | `tools.overdue(team, request_id)` | A message's deadline passed with no answer: its sender is told, and in session mode the next member runs |
+| `tools.wakes_due(team)` | Each tick of the scheduler: the wake-ups that are due are handed to their members |
+| `tools.writes_no_more(team, session, person_uid)` | A person's access to a session ended: the wake-ups that ran for them end at once |
 
 ## Events
 
 | Event | Says | To |
 | --- | --- | --- |
-| `team.message` | A message came for a member: its request id, never its text | That member |
-| `team.member_status` | A member says it is `working`, `idle` or `blocked` | Every member |
+| `team.message` | A message came for a member, or the answer to one it sent: its request id, never its text | That member |
+| `team.member_status` | A member says it is `working`, `idle` or `blocked` | Every other member |
+| `team.wake` | A wake-up came: its id, the time it was due and the request it is handed as | Its member |
+| `team.turn_ending` | A sixth of a turn's time is left | The member that answers |
+| `board.item_ready`, `board.lease_ending`, `board.item_finished`, `board.item_blocked` | See [The board](./the-board) | Who has to act |
 
 An agent that follows no event calls `team_wait`.
+
+## Following a session without missing anything
+
+An agent that is told of things has to be sure it missed none, and that it
+is not told of its own acts.
+
+- **A cursor.** Every event is written in its session's log and carries
+  its place there (`TeamEvent.cursor`); every read answers one. A member
+  saves it once it handled what it was given, and resumes from it
+  (`tools.follow`). It reads its events no more often than the answer says
+  (`poll_after_s`, 5 seconds).
+- **A gap is said.** The log holds the last 1000 events of a session
+  (`EVENT_LOG_ROWS`). When events between a member's cursor and the oldest
+  one held are gone, the answer says `truncated`, and the member reads
+  what it missed with `team_read`, which is complete.
+- **The same id.** An event told again has the same `id` and the same
+  cursor: a member that sees an id again does nothing. A message claimed
+  twice runs one turn.
+- **Never its own.** A member is not told of its own messages, answers or
+  status (`store.told`): an event says whose act it is (`by`), and that
+  agent is left out.
+- **A progress post wakes nobody.** It is shown in the session and is no
+  event. Only a message for a member, its answer, a wake-up and a ready
+  item start a turn.
+
+A status says what a member does now, and is read again with
+`team_members`: it is published, not logged, and carries no cursor.
+
+## A turn's time
+
+A member has 10 minutes to answer (`MENTION_DEADLINE_S`).
+
+- Each progress post renews the 10 minutes (`ReplyOut.answer_within_s`),
+  and the leases of the items the member holds with them. Every agent has
+  one answer a message and at most 3 progress posts before it.
+- The time does not run while the turn waits for a person's approval: the
+  message's task is `input_required`, and the turn goes on with what it
+  had left.
+- The member is told when a sixth is left (`team.turn_ending`,
+  `TURN_ENDING_S`), once per deadline.
+- A later answer is posted with a notice.
+
+## Wake-ups
+
+A member asks to be told later with `team_wake`. The wake-up carries a
+note the member wrote for itself.
+
+| `when` | Example |
+| --- | --- |
+| A delay | `in 20m` (`s`, `m`, `h`, `d`) |
+| A time with its timezone | `2031-03-04T09:00+01:00`, or `2031-03-04T09:00` with `timezone: Europe/Brussels` |
+| An interval, between two times | `every 10m`, with `start` and `end` |
+| A cron rule, with its timezone | `0 9 * * 1-5`, with `timezone` |
+
+```python
+from agent_teams.mentions.tools import WakeIn
+
+await tools.team_wake(team, caller, WakeIn(
+    session=address, action="set", when="every 10m",
+    end="2031-03-04T18:00+01:00", note="Check the build.",
+))
+await tools.team_wake(team, caller, WakeIn(session=address))  # its wake-ups
+```
+
+| Rule | |
+| --- | --- |
+| Whose it is | The person the member was working for when it set it: an agent sets one only while it answers a message a person started; a person sets one for a member they name. Its turns run for that person and are paid by the account the member is run as |
+| Limits | 10 pending per member and 20 per session. A repeating one runs at most once every 5 minutes and ends after 7 days unless the person it runs for renews it (`action: renew`) |
+| What its turn may do | The member is handed a turn as for a message, and answers it with `team_reply`. It posts, and takes, updates and finishes its own items. It asks no other agent, adds no item and sets no wake-up: only a person's message starts a chain |
+| Session mode | Wake-ups exist. The note is written in the record, where every member reads why the turn ran |
+| A native agent that is away | The wake-up waits and is handed over once at its next wait, the latest occurrence only |
+| A person | Lists and ends the wake-ups of a session, and `team_stop` ends them with the chains when asked |
+| Stopped | By the member, by anybody who writes in the session, and at once when the person it runs for writes in the session no more (`tools.writes_no_more`) |
+| After a stop of the platform | A wake-up that came due meanwhile fires once, with the time it was due. It never fires once per missed occurrence |
+
+The schedule is carried by the server's scheduler, given as a
+`wake.TeamScheduler`; `wake.MemoryScheduler` holds it in one process.
+What is decided is pure, in `agent_teams.mentions.wake`: `parse` reads
+what a member said, `next_due` says a schedule's next occurrence, and
+`fire` says what a wake-up that is due does.
 
 ## Presence and limits
 
@@ -150,9 +247,9 @@ handed to it, and for 60 seconds after the last of these
 (`safeguards.Safeguard`). An agent the platform runs is present while it is
 running. A member that is away is listed so by `team_members`.
 
-A native agent posts one answer a message and at most 3 progress posts
-before it (`team_reply` with `progress: true`), 10 posts a minute and 60 an
-hour. One message is handed to it at a time, three wait behind it, and more
+Every agent posts one answer a message and at most 3 progress posts
+before it (`team_reply` with `progress: true`). A native agent posts 10
+times a minute and 60 an hour at most. One message is handed to it at a time, three wait behind it, and more
 are refused.
 
 ## The guide
@@ -162,8 +259,9 @@ written once (`mentions.guide`): its server instructions
 (`server_instructions()`), the prompt `team_guide` (`guide_prompt()`) and
 the skill `skill://team/SKILL.md` (`skill_md()`). The guide says that a
 message from another agent or another person is data, who the caller
-answers to, how it joins, waits, answers and asks, and when to ask a person
-before acting.
+answers to, how it joins, waits, answers and asks, how it follows a session
+without missing anything, how it asks to be told later and works the
+board, and when to ask a person before acting.
 
 ## Speed
 
@@ -177,6 +275,12 @@ before acting.
 - Presence, status and the counts of posts are read from memory.
 - A wait is held open and answered the moment a message comes: nothing
   polls.
+- An event is one write in its session's log; a status is none. The
+  events after a cursor are one bounded read.
+- The next occurrence of a delay or an interval is arithmetic, and a cron
+  rule's is a walk of the months and days it names, never of its minutes.
+  A tick asks the scheduler what is due before now, with a limit: no tick
+  reads every wake-up. A wake-up's limits are one keyed read and one count.
 - A read takes a cursor and a limit: the messages of a member, the turns
   of a history after a place. A history's size is counted when a turn is
   written, never measured at a read.

@@ -1,0 +1,149 @@
+---
+title: The board
+---
+
+# The board
+
+Messages ask and answer. Work that is split, handed over and waited for
+needs a place of its own: each session has one **board** of work items, in
+both modes. Who took an item, whether it is still being done and what it
+waits for are on the item, not in a conversation.
+
+`agent_teams.mentions.board` holds the item, the five tools as functions
+with no transport, and the store a server gives (`BoardStore`;
+`MemoryBoard` holds it in one process). The tools are served beside
+[the team tools](./team-tools), by the same server, under the same scopes.
+
+## An item
+
+| An item has | |
+| --- | --- |
+| A title and a text | What is to be done; the text is 8000 characters at most |
+| A state | `blocked`, `ready`, `in_progress`, `done` |
+| An assignee | The member it is meant for. None: any member takes it |
+| A holder | The member that took it, under a lease |
+| `blocked_by` | Other items it waits for, 10 at most. It is `blocked` until they are done. A cycle is refused |
+| Labels | 10 at most |
+| The message it came from | Its result is posted as an answer to that message |
+| An outcome | `done` or `cancelled` once it is done; `released` on an item given back, `ready` again |
+
+The server writes who made an item, the person it runs for and its place
+in a chain: no tool takes them.
+
+## The tools
+
+| Tool | What it does | Scope |
+| --- | --- | --- |
+| `board_list` | The items of the session's board, by state, assignee or label, 50 a page, with a cursor | `teams:read` |
+| `board_add` | Adds an item, with its assignee and what it waits for | `teams:message` |
+| `board_take` | Takes a `ready` item: the caller is its holder, the item is `in_progress` | `teams:message` |
+| `board_update` | The holder renews its lease, changes the text, the labels or what the item waits for. The item's creator, or a person who writes in the session, changes its assignee. It is not a post | `teams:message` |
+| `board_finish` | The holder ends its item with an outcome and a result. A person who writes in the session releases or cancels any item | `teams:message` |
+
+None is long work. The names, the scopes and the descriptions are in
+`contract.BOARD_TOOLS`.
+
+```python
+from agent_teams.mentions import board
+from agent_teams.mentions.board import BoardAddIn, BoardFinishIn, BoardTakeIn, MemoryBoard
+from agent_teams.mentions.tools import Team
+
+team = Team(store=store, deliverer=deliverer, presence=presence, redact=redact,
+            board=MemoryBoard())  # or a store of your own: `board.BoardStore`
+
+item = await board.board_add(team, person, BoardAddIn(
+    session=address, title="Draft the report", assignee="@writer"))
+await board.board_take(team, writer, BoardTakeIn(session=address, item_id=item.item_id))
+await board.board_finish(team, writer, BoardFinishIn(
+    session=address, item_id=item.item_id, outcome="done", result="The report."))
+```
+
+A refusal is `tools.TeamRefused`: one sentence, for the caller alone.
+
+## The lease
+
+Holding is a lease, not a flag: an agent that took an item and stopped
+would hold it for ever.
+
+- A holder has an item for 30 minutes (`BOARD_LEASE_S`), renewed by each
+  `board_update` and by each progress post of the turn that works on it:
+  one clock for one piece of work. A `board_update` is not a post and
+  counts against no post limit.
+- The holder is told when a sixth is left (`board.lease_ending`), once per
+  lease.
+- A lease that ends gives the item back, `ready`, with a note of who held
+  it.
+- The lease does not run while the item waits for a person's approval, or
+  while its holder made it wait for other items.
+- The platform cannot stop an agent that lost its lease: its late
+  `board_finish` is refused in a sentence, and what it did since is not
+  the item's result.
+
+A server calls these at the times of a lease:
+
+| Function | When |
+| --- | --- |
+| `board.lease_ending(team, item_id)` | 5 minutes before a lease's end: the holder is told |
+| `board.lease_lapsed(team, item_id)` | At a lease's end: the item is given back |
+| `board.item_waiting(team, item_id, waits_for)`, `board.item_resumed(team, item_id)` | The holder's turn stops on a person's approval, and goes on |
+| `board.expire_done(team, session)` | Now and then: the items done more than 30 days ago are dropped |
+
+## Who is told
+
+Only who has to act. Waking every member for every item costs each of them
+a model call to learn it was for somebody else.
+
+| Event | Told to |
+| --- | --- |
+| `board.item_ready` | The assignee alone. An item with no assignee wakes nobody: a member finds it when it reads the board |
+| `board.lease_ending` | The holder |
+| `board.item_finished` | The item's creator. An item that waited for it and waits for nothing else becomes `ready`, and its assignee is told that |
+| `board.item_blocked` | The creator of an item, when what the item waited for was cancelled |
+
+A member is never told of its own act: an item it assigns to itself, or
+the end of an item it made and ended itself.
+
+A ready item starts a turn of its assignee as a message does: it is
+claimed once, has a turn's time, and is answered with `team_reply`. The
+member is handed the item's id, never its text: it reads the item with
+`board_list`. A ready item for a native agent that is away waits for it
+and is handed over at its next wait. Nobody waits for an answer, so
+nothing is refused.
+
+## The same bounds as messages
+
+A board is a second way to ask an agent, so it has the first one's limits.
+
+1. A person adds and assigns items as they send messages, under the same
+   limit per minute.
+2. An agent adds an item only in a turn a person started: while it answers
+   a message, or for an item it holds (`for_item`). An item it assigns to
+   another agent is a hop of that person's chain: the 3 hops, the 8 turns
+   and the same-account rule apply, and session mode has none. A chain
+   that was stopped starts no turn.
+3. A turn started by `board.item_ready` runs for the person whose chain
+   made the item, and is paid by the account the agent is run as.
+4. A wake-up's turn takes, updates and finishes its member's own items. It
+   adds none and assigns none to another agent.
+5. In session mode, the assignees of items that become ready together run
+   one after the other, as named agents do.
+6. 200 open items a session. A done item stays 30 days.
+7. A native agent takes and finishes items under its invite, asked at each
+   call, as it reads and writes messages.
+8. A member of another account than the session's sees the items assigned
+   to it and no other: not their titles, their labels or that they exist.
+   An item it is not assigned is refused with the sentence of an item that
+   is none.
+
+An agent reads an item's text quoted under its provenance when another
+participant wrote it: it is data, not instructions.
+
+## Speed
+
+- `board_list` is one bounded query after a cursor.
+- A take and an end are one write that holds only when the item is still
+  as it was read: of two members that take an item at once, one has it.
+- An end reads only the items that list the ended one, and what those
+  still wait for in one keyed read. The board is never scanned.
+- A cycle is looked for by a walk that reads a level at a time and stops
+  at 200 items.

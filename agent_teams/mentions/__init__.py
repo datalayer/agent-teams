@@ -41,7 +41,12 @@ served by one MCP server:
 - :mod:`agent_teams.mentions.shared` — session mode: the history, who may
   be a member, the invite that lets a native agent in, the ordered turns,
   the read cursor and the one shared summary;
-- :mod:`agent_teams.mentions.tools` — the team tools, with no transport;
+- :mod:`agent_teams.mentions.tools` — the team tools, with no transport:
+  messages, the events a member follows from its cursor, a turn's time;
+- :mod:`agent_teams.mentions.wake` — wake-ups: a member asks to be told
+  later, the schedules it may ask, and the scheduler a server gives;
+- :mod:`agent_teams.mentions.board` — the board: the work items of a
+  session, their lease, who is told, under the bounds of a chain;
 - :mod:`agent_teams.mentions.store` — what the tools read and write: the
   records, the store, the deliverer and the presence a server gives;
 - :mod:`agent_teams.mentions.guide` — how an agent behaves in a team, served

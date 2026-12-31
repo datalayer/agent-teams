@@ -15,20 +15,36 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  BOARD_LEASE_ENDING_S,
+  BOARD_LEASE_S,
+  BOARD_OPEN_ITEMS,
+  BOARD_ROWS,
+  BOARD_TOOLS,
   DEFAULT_MODE,
+  EVENT_POLL_S,
   EVENT_TYPES,
+  ITEM_STATES,
   MAX_CHAIN_TURNS,
   MAX_HOPS,
   MEMBER_STATUSES,
+  MENTION_DEADLINE_S,
   MODES,
+  OUTCOMES,
   REQUEST_STATES,
   SCOPES,
   TASK_CAPABLE,
   TASK_LIFETIME_S,
   TEAM_TOOLS,
   TEAM_WAIT_SECONDS,
+  TURN_ENDING_S,
+  WAKE_EVERY_S,
+  WAKE_PENDING,
+  WAKE_REPEAT_DAYS,
+  WAKE_SESSION_PENDING,
   modeOf,
+  told,
 } from '../teamContract.js';
+import type { TeamEvent } from '../teamContract.js';
 
 describe('the modes', () => {
   test('a session is in team mode unless session mode is said', () => {
@@ -59,7 +75,7 @@ describe('the bounds', () => {
 });
 
 describe('the team tools', () => {
-  test('eleven tools, each under one of the two scopes', () => {
+  test('twelve tools, each under one of the two scopes', () => {
     assert.deepEqual(
       TEAM_TOOLS.map(tool => tool.name),
       [
@@ -73,6 +89,7 @@ describe('the team tools', () => {
         'team_send',
         'team_request_status',
         'team_reply',
+        'team_wake',
         'team_stop',
       ],
     );
@@ -90,6 +107,7 @@ describe('the team tools', () => {
       'team_ask',
       'team_send',
       'team_reply',
+      'team_wake',
       'team_stop',
     ]);
   });
@@ -99,8 +117,77 @@ describe('the team tools', () => {
   });
 
   test('the events and the states', () => {
-    assert.deepEqual(EVENT_TYPES, ['team.message', 'team.member_status']);
+    assert.deepEqual(EVENT_TYPES, [
+      'team.message',
+      'team.member_status',
+      'team.wake',
+      'team.turn_ending',
+      'board.item_ready',
+      'board.lease_ending',
+      'board.item_finished',
+      'board.item_blocked',
+    ]);
     assert.deepEqual(REQUEST_STATES, ['delivered', 'read', 'answered', 'refused']);
     assert.deepEqual(MEMBER_STATUSES, ['working', 'idle', 'blocked']);
+  });
+});
+
+describe('following a session', () => {
+  const event = (how: Partial<TeamEvent>): TeamEvent => ({
+    type: 'team.message',
+    session: 's',
+    id: 'e1',
+    cursor: 1,
+    to: '',
+    person: '',
+    by: '',
+    data: {},
+    ...how,
+  });
+
+  test('a member is never told of its own act', () => {
+    assert.equal(told(event({ by: 'A' }), 'A'), false);
+    assert.equal(told(event({ by: 'A' }), 'B'), true);
+    assert.equal(told(event({ to: 'A', by: 'A' }), 'A'), false);
+  });
+
+  test('an event for one member, or for a person, is told to no other agent', () => {
+    assert.equal(told(event({ to: 'B' }), 'B'), true);
+    assert.equal(told(event({ to: 'B' }), 'A'), false);
+    assert.equal(told(event({ person: 'ann' }), 'A'), false);
+  });
+
+  test('events are read every five seconds at most, and a turn ends with a warning', () => {
+    assert.equal(EVENT_POLL_S, 5);
+    assert.equal(TURN_ENDING_S * 6, MENTION_DEADLINE_S);
+  });
+});
+
+describe('wake-ups and the board', () => {
+  test('the bounds of a wake-up', () => {
+    assert.deepEqual(
+      [WAKE_PENDING, WAKE_SESSION_PENDING, WAKE_EVERY_S, WAKE_REPEAT_DAYS],
+      [10, 20, 300, 7],
+    );
+  });
+
+  test('five board tools, none long work', () => {
+    assert.deepEqual(
+      BOARD_TOOLS.map(tool => [tool.name, tool.scope, tool.taskCapable]),
+      [
+        ['board_list', 'teams:read', false],
+        ['board_add', 'teams:message', false],
+        ['board_take', 'teams:message', false],
+        ['board_update', 'teams:message', false],
+        ['board_finish', 'teams:message', false],
+      ],
+    );
+  });
+
+  test('the lease, the states and the outcomes', () => {
+    assert.equal(BOARD_LEASE_ENDING_S * 6, BOARD_LEASE_S);
+    assert.deepEqual([BOARD_LEASE_S, BOARD_OPEN_ITEMS, BOARD_ROWS], [1800, 200, 50]);
+    assert.deepEqual(ITEM_STATES, ['blocked', 'ready', 'in_progress', 'done']);
+    assert.deepEqual(OUTCOMES, ['done', 'released', 'cancelled']);
   });
 });

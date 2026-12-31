@@ -14,7 +14,8 @@ is in one of them:
   whole and writes its turn in it.
 
 This page is the rules of the two modes, as `agent_teams.mentions` holds
-them. The tools every agent calls are on [The team tools](./team-tools).
+them. The tools every agent calls are on [The team tools](./team-tools),
+and the work items of a session on [The board](./the-board).
 
 | | Team mode | Session mode |
 | --- | --- | --- |
@@ -172,7 +173,8 @@ All in `agent_teams.mentions.contract`.
 | `MAX_CHAIN_TURNS` | 8 | Agent turns of a chain, in team mode |
 | `PERSON_MESSAGES_PER_MINUTE` | 10 | Messages to agents, per person; every hop counts on the person its chain runs for |
 | `MAX_POST_CHARS` | 8000 | A message or an answer |
-| `MENTION_DEADLINE_S` | 600 | A turn; a later answer is posted with a notice |
+| `MENTION_DEADLINE_S` | 600 | A turn: renewed by each progress post, not running while it waits for a person's approval; a later answer is posted with a notice |
+| `TURN_ENDING_S` | 100 | How long before a turn's end its member is told (`team.turn_ending`) |
 | `CLAIM_LEASE_S` | 900 | How long a message stays claimed for its member |
 | `TEAM_WAIT_SECONDS` | 50 | A plain `team_wait` or `team_ask` call |
 | `TASK_LIFETIME_S` | 3600 | A task: it bounds a whole chain |
@@ -180,14 +182,29 @@ All in `agent_teams.mentions.contract`.
 | `SHARED_RECENT_MESSAGES` | 20 | Messages read in full after the summary |
 | `SHARED_READ_ROWS` | 200 | Turns one read answers |
 | `QUEUED_MENTIONS` | 3 | Messages waiting behind the one a native agent works on |
-| `ATTACHED_PROGRESS_POSTS` | 3 | A native agent's progress posts per message, before its one answer |
+| `ATTACHED_PROGRESS_POSTS` | 3 | An agent's progress posts per message, before its one answer |
+| `EVENT_LOG_ROWS` | 1000 | Events a session's log holds: an older cursor is told `truncated` |
+| `EVENT_POLL_S` | 5 | Seconds between two reads of a member's events, at least |
+| `WAKE_PENDING` | 10 | Wake-ups pending per member and session |
+| `WAKE_SESSION_PENDING` | 20 | Wake-ups pending per session |
+| `WAKE_EVERY_S` | 300 | Seconds between two occurrences of a repeating wake-up, at least |
+| `WAKE_REPEAT_DAYS` | 7 | Days a repeating wake-up runs unless a person renews it |
+| `BOARD_LEASE_S` | 1800 | A holder's lease on an item |
+| `BOARD_LEASE_ENDING_S` | 300 | How long before a lease's end its holder is told (`board.lease_ending`) |
+| `BOARD_OPEN_ITEMS` | 200 | Items not done on one session's board |
+| `BOARD_DONE_DAYS` | 30 | Days a done item stays on the board |
+| `BOARD_LABELS` | 10 | Labels of one item |
+| `BOARD_BLOCKED_BY` | 10 | Items one item waits for |
+| `BOARD_ROWS` | 50 | Items of one `board_list` page |
 
 ## In TypeScript
 
 `@datalayer/agent-teams` says the same contract (`teamContract`): the modes
 (`TeamSessionMode`, `modeOf`), the bounds, the tools (`TEAM_TOOLS`,
-`TASK_CAPABLE`), the scopes, the events, the states and the record of a
-chain (`TeamChain`). A test holds every value in step with Python's.
+`BOARD_TOOLS`, `TASK_CAPABLE`), the scopes, the events (`TeamEvent`,
+`told`), the states, the record of a chain (`TeamChain`), the bounds of a
+wake-up (`TeamWakeIn`, `TeamWakeUp`) and of the board (`BoardItem` and the
+inputs of its tools). A test holds every value in step with Python's.
 
 ```ts
 import { MAX_HOPS, TEAM_TOOLS, modeOf } from '@datalayer/agent-teams';

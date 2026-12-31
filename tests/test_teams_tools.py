@@ -41,6 +41,7 @@ from agent_teams.mentions.store import (
     TeamEvent,
     task_state,
 )
+from agent_teams.mentions.store import told as store_told
 from agent_teams.mentions.tools import (
     AskIn,
     JoinIn,
@@ -606,9 +607,14 @@ async def test_a_status_is_kept_and_published(world: World) -> None:
     assert out.status == "blocked"
     members = (await tools.team_members(world.team, person(), MembersIn(session=S))).members
     assert {member.mention: member.status for member in members}["@researcher"] == "blocked"
-    assert world.deliverer.events[-1] == TeamEvent(
-        type="team.member_status", session=S, data={"agent_uid": R, "status": "blocked"}
+    told = world.deliverer.events[-1]
+    assert (told.type, told.session, told.data) == (
+        "team.member_status",
+        S,
+        {"agent_uid": R, "status": "blocked"},
     )
+    # A status is what a member does now: it is not kept in the log, and never told to itself.
+    assert told.cursor == 0 and told.by == R and not store_told(told, R) and store_told(told, W)
     with pytest.raises(ValidationError):
         StatusIn(session=S, status="sleeping")  # type: ignore[arg-type]
 
