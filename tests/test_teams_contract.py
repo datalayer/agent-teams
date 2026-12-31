@@ -197,3 +197,31 @@ def test_typescript_says_the_same_lists_and_tools() -> None:
     assert [(getattr(contract, name), scope, long == "true") for name, scope, long in tools] == [
         (tool.name, tool.scope, tool.task_capable) for tool in TEAM_TOOLS
     ]
+
+
+# --- the pages say the same -----------------------------------------------------------------
+
+DOCS = TS.parents[1] / "docs" / "docs" / "sessions"
+
+
+def test_the_pages_say_every_tool_and_every_bound() -> None:
+    tools_page = (DOCS / "team-tools.mdx").read_text(encoding="utf-8")
+    modes_page = (DOCS / "team-and-session-modes.mdx").read_text(encoding="utf-8")
+    for tool in TEAM_TOOLS:
+        assert f"| `{tool.name}` |" in tools_page, tool.name
+        assert f"| `{tool.scope}` |" in tools_page
+    for name in (
+        "MAX_HOPS",
+        "MAX_CHAIN_TURNS",
+        "PERSON_MESSAGES_PER_MINUTE",
+        "TEAM_WAIT_SECONDS",
+        "TASK_LIFETIME_S",
+        "CLAIM_LEASE_S",
+        "SHARED_CONTEXT_TOKENS",
+        "SHARED_RECENT_MESSAGES",
+        "SHARED_READ_ROWS",
+    ):
+        assert f"| `{name}` | {getattr(contract, name)} |" in modes_page, name
+    for page in (tools_page, modes_page):
+        low = page.lower()
+        assert "nexus" not in low and "coding agent" not in low

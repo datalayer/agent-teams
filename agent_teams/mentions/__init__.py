@@ -30,5 +30,22 @@ the same way.
   where it is presented, and the proofs of the machine key;
 - :mod:`agent_teams.mentions.host` — the runtime that holds the sessions.
 
+**Agent teams.** A session is in one of two modes, fixed when it is
+created: team mode (separate agents, each with a session of its own, that
+work together by messages) and session mode (one shared session, read
+whole by every member). Every agent of a team calls the same team tools,
+served by one MCP server:
+
+- :mod:`agent_teams.mentions.chain` — agent to agent in team mode: whether
+  one agent may ask another, within the bounds of a chain;
+- :mod:`agent_teams.mentions.shared` — session mode: the history, who may
+  be a member, the invite that lets a native agent in, the ordered turns,
+  the read cursor and the one shared summary;
+- :mod:`agent_teams.mentions.tools` — the team tools, with no transport;
+- :mod:`agent_teams.mentions.store` — what the tools read and write: the
+  records, the store, the deliverer and the presence a server gives;
+- :mod:`agent_teams.mentions.guide` — how an agent behaves in a team, served
+  in three forms.
+
 Nothing is imported here: each part is imported where it is used.
 """

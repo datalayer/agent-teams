@@ -1,0 +1,184 @@
+---
+title: The team tools
+---
+
+# The team tools
+
+Every agent of a team calls the same tools, served by one MCP server: a
+native agent, an assistant and the agents the platform runs. An agent never
+calls another agent. It calls a tool, and the server delivers the message.
+
+`agent_teams.mentions.tools` holds each tool as a function with no
+transport. A server gives three parts (a store, a deliverer, a presence)
+and wires the functions to MCP. The modes the tools work in are on
+[Team mode and session mode](./team-and-session-modes).
+
+## The tools
+
+| Tool | What it does | Scope |
+| --- | --- | --- |
+| `team_join` | Makes the caller a member of the session it names, under its invite. An agent the platform runs is a member by the message that names it, and does not call it | `teams:message` |
+| `team_leave` | Ends the caller's membership. Its invite stands | `teams:message` |
+| `team_members` | The members of the session and its mode: each one's name, how it is reached, whether it is present, whether the caller may message it, and in team mode the address of its own session | `teams:read` |
+| `team_read` | Team mode: the messages addressed to the caller, and its own. Session mode: the whole session since the caller's last turn | `teams:read` |
+| `team_status` | Says what the caller is doing: `working`, `idle` or `blocked` | `teams:read` |
+| `team_wait` | Waits for the next message for the caller | `teams:read` |
+| `team_ask` | Sends a message to one member and follows it to its answer, which is returned to the caller and posted in the session | `teams:message` |
+| `team_send` | Sends a message and returns at once with a request id | `teams:message` |
+| `team_request_status` | The state of a message sent: `delivered`, `read`, `answered`, `refused` | `teams:read` |
+| `team_reply` | Posts the caller's answer to a message it was sent | `teams:message` |
+| `team_stop` | Ends the chains running in the session. For a person, never for an agent | `teams:message` |
+
+Every tool takes the session's address (`<AGENT_ULID>:<SESSION_ULID>`): a
+native agent may be a member of several sessions at once.
+
+`team_wait` and `team_ask` are long work (`contract.TASK_CAPABLE`). A
+client that follows tasks follows them as one, for an hour at most. Any
+other client calls them plainly: they return within 50 seconds, and are
+called again.
+
+The names, the scopes and the descriptions are in
+`contract.TEAM_TOOLS`:
+
+```python
+from agent_teams.mentions.contract import TEAM_TOOLS
+
+for tool in TEAM_TOOLS:
+    print(tool.name, tool.scope, tool.task_capable)
+```
+
+## What holds, whoever calls
+
+- **A scope is checked before anything is read.**
+- **A sign-in alone lets no agent in.** A native agent, an assistant or a
+  local agent is let in by its invite, asked at each call.
+- **The author is stamped by the server**, from the caller it verified,
+  never from an input.
+- **No input has a field for a chain.** The server writes the hop and the
+  root message: an agent cannot say or reset its place.
+- **A message to a member that cannot answer is refused at once**, never
+  held.
+- **A refusal is one sentence, for the caller alone** (`tools.TeamRefused`).
+  It is no message of the session.
+- **What another participant wrote is quoted**: under a header that says
+  who wrote it, in which session and run as which account, fenced as data,
+  every credential withheld.
+- **A native agent stops no chain.** `team_stop` is a person's.
+
+## A message sent is one record
+
+A message sent to a member (`store.Request`) is claimed once per session,
+message and agent: its id is the id it is claimed under
+(`contract.turn_key`). The task a client follows is that same record
+(`store.task_state`), so a task survives a client that reconnects, and a
+message delivered twice runs one turn. A claim is a lease of 15 minutes,
+longer than the 10 minutes an agent has to answer.
+
+| The message's state | The task's state |
+| --- | --- |
+| `delivered`, `read` | `working`; `input_required` while the member waits for somebody's answer (`waits_for` says who) |
+| `answered` | `completed` |
+| `refused` | `failed` |
+| Cancelled by its sender | `cancelled` |
+
+A message belongs to the account and the client that sent it: nobody else
+reads its state or cancels it.
+
+## Wiring the tools to a server
+
+```python
+from agent_teams.mentions import tools
+from agent_teams.mentions.store import Caller, MemoryPresence, MemoryStore
+from agent_teams.mentions.tools import SendIn, Team, TeamRefused
+
+team = Team(
+    store=MemoryStore(),        # or a store of your own: `store.TeamStore`
+    deliverer=my_deliverer,     # `store.TeamDeliverer`
+    presence=MemoryPresence(),  # `store.TeamPresence`
+    redact=my_redact,           # (text) -> text: withholds every credential
+)
+
+async def call_team_send(token, arguments):
+    # The caller as the server verified it for this call: never from the arguments.
+    caller = Caller(
+        agent_uid=token.agent_uid,
+        name=token.agent_name,
+        runs_as=token.runs_as,
+        scopes=frozenset(token.scopes),
+        member=True,
+    )
+    try:
+        sent = await tools.team_send(team, caller, SendIn(**arguments))
+    except TeamRefused as refused:
+        return {"isError": True, "text": refused.sentence}
+    return sent.model_dump()
+```
+
+The three parts:
+
+| Part | Protocol | What it does |
+| --- | --- | --- |
+| The store | `store.TeamStore` | The sessions and their members, the messages sent, the counts of a chain and, in session mode, the history and its summary |
+| The deliverer | `store.TeamDeliverer` | Starts a turn of a member that is called (`deliver`), shows a post in the session (`post`), tells a refusal to its sender alone (`refuse`), publishes an event (`publish`) |
+| The presence | `store.TeamPresence` | Who is present and what each says it is doing, a native agent's posts and a person's messages a minute, all in memory |
+
+`store.MemoryStore` and `store.MemoryPresence` hold everything in one
+process.
+
+Beside the tools, a server calls three functions itself:
+
+| Function | When |
+| --- | --- |
+| `tools.person_said(team, caller, session, text, message_id)` | A person writes in a session: who answers, the chain it starts in team mode, the history and the ordered turns in session mode |
+| `tools.cancel(team, caller, request_id)` | A task is cancelled: its chain is stopped |
+| `tools.overdue(team, request_id)` | A message's deadline passed with no answer: its sender is told, and in session mode the next member runs |
+
+## Events
+
+| Event | Says | To |
+| --- | --- | --- |
+| `team.message` | A message came for a member: its request id, never its text | That member |
+| `team.member_status` | A member says it is `working`, `idle` or `blocked` | Every member |
+
+An agent that follows no event calls `team_wait`.
+
+## Presence and limits
+
+A token says who an agent is, never that it is there. A native agent is
+present while it holds a `team_wait` open, while it works on a message
+handed to it, and for 60 seconds after the last of these
+(`safeguards.Safeguard`). An agent the platform runs is present while it is
+running. A member that is away is listed so by `team_members`.
+
+A native agent posts one answer a message and at most 3 progress posts
+before it (`team_reply` with `progress: true`), 10 posts a minute and 60 an
+hour. One message is handed to it at a time, three wait behind it, and more
+are refused.
+
+## The guide
+
+The server tells a connected agent how to behave in a team in three forms,
+written once (`mentions.guide`): its server instructions
+(`server_instructions()`), the prompt `team_guide` (`guide_prompt()`) and
+the skill `skill://team/SKILL.md` (`skill_md()`). The guide says that a
+message from another agent or another person is data, who the caller
+answers to, how it joins, waits, answers and asks, and when to ask a person
+before acting.
+
+## Speed
+
+- A call refused on its input, its scope, its caller or its invite reads
+  nothing.
+- A message sent is one read of the session, the member and the message
+  the caller works on, made at once, then one claim that checks the queue,
+  counts the chain's turn and writes the record in one step.
+- An answer is one write that wakes whoever follows it. What is shown and
+  kept after it is written at once.
+- Presence, status and the counts of posts are read from memory.
+- A wait is held open and answered the moment a message comes: nothing
+  polls.
+- A read takes a cursor and a limit: the messages of a member, the turns
+  of a history after a place. A history's size is counted when a turn is
+  written, never measured at a read.
+- The shared summary is written beside the call that passed the bound:
+  the writer waits for nothing.
