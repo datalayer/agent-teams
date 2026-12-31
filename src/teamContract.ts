@@ -93,11 +93,11 @@ export const TEAM_WAKE = 'team_wake';
 export const TEAM_STOP = 'team_stop';
 
 /** The tools of a session's board. */
-export const BOARD_LIST = 'board_list';
-export const BOARD_ADD = 'board_add';
-export const BOARD_TAKE = 'board_take';
-export const BOARD_UPDATE = 'board_update';
-export const BOARD_FINISH = 'board_finish';
+export const BOARD_LIST = 'team_board_list';
+export const BOARD_ADD = 'team_board_add';
+export const BOARD_TAKE = 'team_board_take';
+export const BOARD_UPDATE = 'team_board_update';
+export const BOARD_FINISH = 'team_board_finish';
 
 /** One team tool, as the server declares it. */
 export interface TeamTool {
@@ -272,7 +272,7 @@ export interface TeamWakeUp {
   note: string;
 }
 
-/** How long a holder has an item, in seconds: renewed by each `board_update` and each progress post of its turn. */
+/** How long a holder has an item, in seconds: renewed by each `team_board_update` and each progress post of its turn. */
 export const BOARD_LEASE_S = 1800;
 /** How long before a lease's end its holder is told (`board.lease_ending`), in seconds: a sixth of it. */
 export const BOARD_LEASE_ENDING_S = 300;
@@ -283,7 +283,7 @@ export const BOARD_DONE_DAYS = 30;
 /** The labels of one item at most, and the items one item waits for at most. */
 export const BOARD_LABELS = 10;
 export const BOARD_BLOCKED_BY = 10;
-/** The items one `board_list` answers at most. */
+/** The items one `team_board_list` answers at most. */
 export const BOARD_ROWS = 50;
 /** The longest title of an item. */
 export const BOARD_TITLE_CHARS = 200;
@@ -323,7 +323,7 @@ export interface BoardItem {
   waits_for: string;
 }
 
-/** The input of `board_list`, and its output. */
+/** The input of `team_board_list`, and its output. */
 export interface BoardListIn {
   session: string;
   state?: BoardItemState | '';
@@ -337,7 +337,7 @@ export interface BoardListOut {
   more: boolean;
 }
 
-/** The input of `board_add`: no field says the item's creator, its chain or the person it runs for. */
+/** The input of `team_board_add`: no field says the item's creator, its chain or the person it runs for. */
 export interface BoardAddIn {
   session: string;
   title: string;
@@ -351,13 +351,13 @@ export interface BoardAddIn {
   message_id?: string;
 }
 
-/** The input of `board_take`. */
+/** The input of `team_board_take`. */
 export interface BoardTakeIn {
   session: string;
   item_id: string;
 }
 
-/** The input of `board_update`: a field left out changes nothing; with none, the holder renews its lease. */
+/** The input of `team_board_update`: a field left out changes nothing; with none, the holder renews its lease. */
 export interface BoardUpdateIn {
   session: string;
   item_id: string;
@@ -367,7 +367,7 @@ export interface BoardUpdateIn {
   assignee?: string;
 }
 
-/** The input of `board_finish`. */
+/** The input of `team_board_finish`. */
 export interface BoardFinishIn {
   session: string;
   item_id: string;

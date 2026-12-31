@@ -14,11 +14,11 @@ labels, the message it came from and, once it ended, an outcome.
 
 | Tool | Function | Scope |
 | --- | --- | --- |
-| ``board_list`` | `board_list` | ``teams:read`` |
-| ``board_add`` | `board_add` | ``teams:message`` |
-| ``board_take`` | `board_take` | ``teams:message`` |
-| ``board_update`` | `board_update` | ``teams:message`` |
-| ``board_finish`` | `board_finish` | ``teams:message`` |
+| ``team_board_list`` | `team_board_list` | ``teams:read`` |
+| ``team_board_add`` | `team_board_add` | ``teams:message`` |
+| ``team_board_take`` | `team_board_take` | ``teams:message`` |
+| ``team_board_update`` | `team_board_update` | ``teams:message`` |
+| ``team_board_finish`` | `team_board_finish` | ``teams:message`` |
 
 Like the team tools (`mentions.tools`), each is a function given a `Team`
 (with its ``board``, a `BoardStore`), the `Caller` the server verified and
@@ -28,13 +28,13 @@ item told to its assignee was to be taken by, `item_waiting` and
 `item_resumed` around a person's approval, and `expire_done`.
 
 **Holding is a lease.** A holder has an item `BOARD_LEASE_S` seconds,
-renewed by each ``board_update`` and by each progress post of the turn
+renewed by each ``team_board_update`` and by each progress post of the turn
 that works on it (`tools.team_reply`): one clock for one piece of work. A
-``board_update`` is not a post. The holder is told when
+``team_board_update`` is not a post. The holder is told when
 `BOARD_LEASE_ENDING_S` are left. A lease that ends gives the item back,
 ``ready``, with a note of who held it. It does not run while the item
 waits for a person's approval. The platform cannot stop an agent that
-lost its lease: its late ``board_finish`` is refused in a sentence.
+lost its lease: its late ``team_board_finish`` is refused in a sentence.
 
 **An item told and not taken is released.** An assignee that was told of
 a ready item has `BOARD_LEASE_S` seconds to take it (`Item.take_by`). Past
@@ -84,7 +84,7 @@ other: not their titles, their labels or that they exist.
 
 **Speed.** A wait reads the board only for a native agent that was away:
 one bounded read of the ready items assigned to it (`hand_ready`), and
-none for a member that was present all along. ``board_list`` is one
+none for a member that was present all along. ``team_board_list`` is one
 bounded query after a cursor. A take and
 an end are one write that holds only when the item is still as it was
 read. An end reads only the items that list the ended one
@@ -182,11 +182,6 @@ __all__ = [
     "Item",
     "ItemOut",
     "MemoryBoard",
-    "board_add",
-    "board_finish",
-    "board_list",
-    "board_take",
-    "board_update",
     "expire_done",
     "hand_ready",
     "item_resumed",
@@ -194,6 +189,11 @@ __all__ = [
     "lease_ending",
     "lease_lapsed",
     "not_taken",
+    "team_board_add",
+    "team_board_finish",
+    "team_board_list",
+    "team_board_take",
+    "team_board_update",
 ]
 
 #: Said to a server that serves no board.
@@ -224,7 +224,7 @@ NOT_READY = "That item is {state}: only a ready item is taken."
 #: Said of an item meant for another member.
 ASSIGNED_TO_ANOTHER = "That item is assigned to another member."
 #: Said to a caller that changes or ends an item it does not hold.
-NOT_HOLDER = "You do not hold that item: take it first (board_take)."
+NOT_HOLDER = "You do not hold that item: take it first (team_board_take)."
 #: Said to an agent whose lease ended before it renewed or ended its item.
 LEASE_ENDED = (
     "Your lease on that item ended: it was given back, ready, for whoever takes it. "
@@ -252,7 +252,7 @@ NO_LONGER_ASSIGNED = "The item that turn was for is no longer assigned to its me
 #: What a member is handed when an item is ready for it: never the item's text.
 READY_TEXT = (
     "An item of the board is ready for you: {title} (item {item_id}). Read it with "
-    "board_list, take it with board_take, and end it with board_finish."
+    "team_board_list, take it with team_board_take, and end it with team_board_finish."
 )
 
 _DONE_S = BOARD_DONE_DAYS * 86400
@@ -699,7 +699,7 @@ class MemoryBoard:
 
 class BoardListIn(_In):
     """
-    The input of ``board_list``.
+    The input of ``team_board_list``.
 
     Attributes
     ----------
@@ -779,7 +779,7 @@ class ItemOut(_Out):
 
 class BoardListOut(_Out):
     """
-    The output of ``board_list``.
+    The output of ``team_board_list``.
 
     Attributes
     ----------
@@ -798,7 +798,7 @@ class BoardListOut(_Out):
 
 class BoardAddIn(_In):
     """
-    The input of ``board_add``.
+    The input of ``team_board_add``.
 
     No field says the item's creator, its chain or the person it runs for:
     the server writes them.
@@ -836,7 +836,7 @@ class BoardAddIn(_In):
 
 class BoardTakeIn(_In):
     """
-    The input of ``board_take``.
+    The input of ``team_board_take``.
 
     Attributes
     ----------
@@ -851,7 +851,7 @@ class BoardTakeIn(_In):
 
 class BoardUpdateIn(_In):
     """
-    The input of ``board_update``.
+    The input of ``team_board_update``.
 
     A field left out changes nothing. With none, the holder renews its lease.
 
@@ -881,7 +881,7 @@ class BoardUpdateIn(_In):
 
 class BoardFinishIn(_In):
     """
-    The input of ``board_finish``.
+    The input of ``team_board_finish``.
 
     Attributes
     ----------
@@ -1267,10 +1267,10 @@ async def _holds(team: Team, item: Item, me: str, now: float, caller: Caller) ->
         raise TeamRefused(LEASE_ENDED, "lease_ended")
 
 
-# --- board_list --------------------------------------------------------------------------------
+# --- team_board_list ---------------------------------------------------------------------------
 
 
-async def board_list(team: Team, caller: Caller, said: BoardListIn) -> BoardListOut:
+async def team_board_list(team: Team, caller: Caller, said: BoardListIn) -> BoardListOut:
     """
     Say the items of a session's board, by state, assignee or label.
 
@@ -1333,7 +1333,7 @@ async def board_list(team: Team, caller: Caller, said: BoardListIn) -> BoardList
     )
 
 
-# --- board_add ---------------------------------------------------------------------------------
+# --- team_board_add ----------------------------------------------------------------------------
 
 
 class _Turn:
@@ -1393,7 +1393,7 @@ def _person_assigns(record: SessionRecord, member: Member) -> None:
         raise TeamRefused(joined.sentence, joined.why)
 
 
-async def board_add(team: Team, caller: Caller, said: BoardAddIn) -> ItemOut:
+async def team_board_add(team: Team, caller: Caller, said: BoardAddIn) -> ItemOut:
     """
     Add an item to a session's board.
 
@@ -1493,10 +1493,10 @@ async def board_add(team: Team, caller: Caller, said: BoardAddIn) -> ItemOut:
     return _shown(team, added, caller, now)
 
 
-# --- board_take --------------------------------------------------------------------------------
+# --- team_board_take ---------------------------------------------------------------------------
 
 
-async def board_take(team: Team, caller: Caller, said: BoardTakeIn) -> ItemOut:
+async def team_board_take(team: Team, caller: Caller, said: BoardTakeIn) -> ItemOut:
     """
     Take a ready item: the caller is its holder, and the item is in progress.
 
@@ -1552,7 +1552,7 @@ async def board_take(team: Team, caller: Caller, said: BoardTakeIn) -> ItemOut:
     return _shown(team, taken, caller, now)
 
 
-# --- board_update ------------------------------------------------------------------------------
+# --- team_board_update -------------------------------------------------------------------------
 
 
 async def _assign(
@@ -1600,7 +1600,7 @@ async def _held_changes(team: Team, item: Item, said: BoardUpdateIn, now: float)
     return changes
 
 
-async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemOut:
+async def team_board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemOut:
     """
     Renew a lease, or change an item.
 
@@ -1632,7 +1632,7 @@ async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemO
         The scope, the caller, its invite, an item that is none or done, a
         caller that does not hold it or whose lease ended, a wait that
         comes back to the item, an assignee changed by an agent that did
-        not make the item, or what ``board_add`` refuses of an assignee.
+        not make the item, or what ``team_board_add`` refuses of an assignee.
     """
     address = _address(said.session)
     me = _enter(team, caller, BOARD_UPDATE, address, write=True)
@@ -1663,7 +1663,7 @@ async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemO
     return _shown(team, changed, caller, now)
 
 
-# --- board_finish ------------------------------------------------------------------------------
+# --- team_board_finish -------------------------------------------------------------------------
 
 
 async def _unblock(
@@ -1757,7 +1757,7 @@ async def _post_result(
     _fold_when_due(team, record.address, appended.tail_tokens)
 
 
-async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemOut:
+async def team_board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemOut:
     """
     End an item with an outcome and a result.
 
@@ -1857,7 +1857,7 @@ async def lease_ending(team: Team, item_id: str) -> bool:
     Tell an item's holder that its lease is nearly spent.
 
     Called by the server `BOARD_LEASE_ENDING_S` before a lease's end, as it
-    stands then. The holder is told once per lease: a ``board_update`` or a
+    stands then. The holder is told once per lease: a ``team_board_update`` or a
     progress post renews it, and it is told again before the new end.
 
     Parameters

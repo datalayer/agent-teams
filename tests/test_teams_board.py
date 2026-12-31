@@ -92,27 +92,27 @@ class Board:
 
     async def add(self, caller: Caller = None, session: str = S, **how: Any) -> ItemOut:  # type: ignore[assignment]
         how.setdefault("title", "Draft the report")
-        return await boards.board_add(
+        return await boards.team_board_add(
             self.team, caller or person(), BoardAddIn(session=session, **how)
         )
 
     async def take(self, caller: Caller, item_id: str, session: str = S) -> ItemOut:
-        return await boards.board_take(
+        return await boards.team_board_take(
             self.team, caller, BoardTakeIn(session=session, item_id=item_id)
         )
 
     async def update(self, caller: Caller, item_id: str, session: str = S, **how: Any) -> ItemOut:
-        return await boards.board_update(
+        return await boards.team_board_update(
             self.team, caller, BoardUpdateIn(session=session, item_id=item_id, **how)
         )
 
     async def finish(self, caller: Caller, item_id: str, session: str = S, **how: Any) -> ItemOut:
-        return await boards.board_finish(
+        return await boards.team_board_finish(
             self.team, caller, BoardFinishIn(session=session, item_id=item_id, **how)
         )
 
     async def listed(self, caller: Caller = None, session: str = S, **how: Any) -> List[ItemOut]:  # type: ignore[assignment]
-        out = await boards.board_list(
+        out = await boards.team_board_list(
             self.team, caller or person(), BoardListIn(session=session, **how)
         )
         return out.items
@@ -134,11 +134,11 @@ def board(world: World) -> Board:  # noqa: F811
 
 def test_the_five_tools_their_scopes_and_none_is_long_work() -> None:
     assert [(tool.name, tool.scope) for tool in BOARD_TOOLS] == [
-        ("board_list", "teams:read"),
-        ("board_add", "teams:message"),
-        ("board_take", "teams:message"),
-        ("board_update", "teams:message"),
-        ("board_finish", "teams:message"),
+        ("team_board_list", "teams:read"),
+        ("team_board_add", "teams:message"),
+        ("team_board_take", "teams:message"),
+        ("team_board_update", "teams:message"),
+        ("team_board_finish", "teams:message"),
     ]
     assert not any(tool.task_capable or tool.name in TASK_CAPABLE for tool in BOARD_TOOLS)
     assert (BOARD_LEASE_S, BOARD_LEASE_ENDING_S, BOARD_OPEN_ITEMS, BOARD_DONE_DAYS) == (
@@ -203,7 +203,7 @@ async def test_what_cannot_be_added_is_refused_in_a_sentence(board: Board) -> No
     assert (await refused(board.listed(person(reads=False)))).why == "not_read"
     assert await board.listed() == []
     bare = dataclasses.replace(board.team, board=None)
-    why = await refused(boards.board_list(bare, person(), BoardListIn(session=S)))
+    why = await refused(boards.team_board_list(bare, person(), BoardListIn(session=S)))
     assert (why.why, why.sentence) == ("no_board", boards.NO_BOARD)
 
 
@@ -232,9 +232,11 @@ async def test_the_list_is_one_bounded_page_after_a_cursor(board: Board) -> None
             ),
             most_open=BOARD_OPEN_ITEMS,
         )
-    page = await boards.board_list(board.team, person(), BoardListIn(session=S))
+    page = await boards.team_board_list(board.team, person(), BoardListIn(session=S))
     assert (len(page.items), page.cursor, page.more) == (BOARD_ROWS, BOARD_ROWS, True)
-    rest = await boards.board_list(board.team, person(), BoardListIn(session=S, after=page.cursor))
+    rest = await boards.team_board_list(
+        board.team, person(), BoardListIn(session=S, after=page.cursor)
+    )
     assert ([item.seq for item in rest.items], rest.more) == ([51, 52, 53, 54, 55], False)
     assert len(await board.listed(label="odd")) == 27
     assert [item.item_id for item in await board.listed(assignee="@researcher")] == [
@@ -1114,7 +1116,7 @@ async def test_an_item_its_holder_ends_reads_no_turn(board: Board) -> None:
     await board.take(WRITER, item.item_id)
     counted = Counted(board.world.store)
     team = dataclasses.replace(board.team, store=counted)
-    await boards.board_finish(
+    await boards.team_board_finish(
         team, WRITER, BoardFinishIn(session=S, item_id=item.item_id, result="Done.")
     )
     # Taken by the member it was told to: nothing is read of the turn that told it.

@@ -6,6 +6,11 @@
 
 # Changelog
 
+## 1.1.25
+
+- **Breaking: the tools of a team's board are named `team_board_*`.** `board_list`, `board_add`, `board_take`, `board_update` and `board_finish` are `team_board_list`, `team_board_add`, `team_board_take`, `team_board_update` and `team_board_finish`: the names the contract says (`contract.BOARD_LIST` … `BOARD_FINISH`, `teamContract.ts`), the functions of `mentions.board`, the sentences and the guide that name them. The old names are served by nothing and stand for nothing: `board_*` names the tools of a board kept in a Space. Their inputs, outputs, scopes and costs are unchanged.
+- Docs: sessions/the-board, sessions/team-and-session-modes.
+
 ## 1.1.24
 
 - **A native agent that is away when its wake-up's turn in line comes no longer loses the occurrence untold.** In session mode a wake-up that came while its agent was present and another turn held the place waits in line; when that turn came and the agent was away it was refused, nothing was kept and nobody was told. The turn is still refused at once (a wake-up starts no agent). The occurrence is kept for the agent's next wait while the wake-up still exists (`WakeUp.missed`, the latest only), as one that came while it was away is, and is handed over once, as a turn of its own: a turn that was refused is never claimed again. When nothing is left to keep it with (a wake-up that fired once), and when it was handed over and its agent was away again as that turn came, it is lost and the person the wake-up belongs to is told once (`team.wake_lost`, named `team.wake_lost:<wake id>:<when the first lost occurrence was due>`).

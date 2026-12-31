@@ -83,13 +83,13 @@ def test_the_tools_their_scopes_and_the_long_ones() -> None:
         "team_stop",
     ]
     assert [tool.name for tool in BOARD_TOOLS] == [
-        "board_list",
-        "board_add",
-        "board_take",
-        "board_update",
-        "board_finish",
+        "team_board_list",
+        "team_board_add",
+        "team_board_take",
+        "team_board_update",
+        "team_board_finish",
     ]
-    assert tool_named("board_take") is BOARD_TOOLS[2]
+    assert tool_named("team_board_take") is BOARD_TOOLS[2]
     assert (SCOPE_READ, SCOPE_MESSAGE) == ("teams:read", "teams:message")
     assert {tool.name for tool in TEAM_TOOLS if tool.scope == SCOPE_MESSAGE} == {
         "team_join",
