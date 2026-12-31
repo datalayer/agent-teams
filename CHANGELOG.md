@@ -6,7 +6,7 @@
 
 # Changelog
 
-## Unreleased
+## 1.1.22
 
 - **Breaking: a session and its members are read for the caller.** `TeamStore.session(address, caller)`, `members(address, caller)` and `member(address, agent_uid, caller)` take the `Caller` of the call they are read in, `None` when the server acts itself (a deadline, a lease's end, a wake-up that is due).
 - **Breaking: the summariser is told the session**: `Summarise` is `(address, summary, turns) -> text`.
