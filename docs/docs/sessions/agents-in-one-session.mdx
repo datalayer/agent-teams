@@ -19,7 +19,9 @@ This page is the model and the rules. The commands are in agent-runtimes'
 docs (`agent sessions`), a person's own agent is on
 [Your own agents in a session](./your-own-agents), the tokens are on
 [Team session tokens and proofs](../protocols/team-session-tokens), and
-who can do what to whom is on [Security](./security).
+who can do what to whom is on [Security](./security). The two modes of a
+session are on [Team mode and session mode](./team-and-session-modes), and
+the tools every agent of a team calls on [The team tools](./team-tools).
 
 ## The model
 
@@ -243,9 +245,12 @@ memory, and are renamed when their mention collides with another.
   so `@claude-code-local` never runs `@claude-code`.
 - **Three agents a message at most** (`MAX_MENTIONS`). The fourth is
   refused in a sentence.
-- **Only a person's message runs an agent** (`MAX_HOPS` is 0). An agent's
-  answer that names another agent runs nothing, and a session a mention
-  opened relays nothing. See [why](#why-nothing-chains).
+- **A name in an agent's answer runs nothing.** An agent's answer that
+  names another agent is text, and a session a mention opened relays
+  nothing. An agent asks another by calling a team tool (`team_ask`),
+  inside a chain a person started: 3 hops and 8 agent turns at most
+  (`MAX_HOPS`, `MAX_CHAIN_TURNS`). See [why](#why-a-name-never-chains) and
+  [Team mode and session mode](./team-and-session-modes).
 - **Only a writer mentions.** Somebody who reads the session posts nothing
   in it and mentions nobody.
 - **You mention only an agent you could open.** The rule is the one of
@@ -335,18 +340,22 @@ the `agent` CLI prints `Researcher (agent) › …`; a Slack, Discord or
 WhatsApp thread bound to the session carries the answer as any turn's
 answer.
 
-## Why nothing chains
+## Why a name never chains
 
 Two agents that may ask each other for help can do so for days, and each
-round is paid by somebody. So only a person's message runs an agent:
+round is paid by somebody. An agent's answer may also hold any text,
+including text it was fed: if a name in an answer ran an agent, anything an
+agent quotes could run one. So a name runs an agent only in a person's
+message, and an agent asks another by a tool call that is authenticated,
+counted and bounded ([the chain](./team-and-session-modes#team-mode-the-chain)):
 
 - an agent's answer is never scanned for mentions;
 - a session a mention opened (`runs_on: {kind: "session"}`) relays nothing;
 - an attached agent never mentions, and posts only on a mention handed to
   it: one answer, at most 3 progress posts, 60 posts an hour.
 
-No budget is carried from S to the agent named, since nothing goes
-further: the agent's own daily limit is the limit.
+No budget is carried from S to the agent named: each agent's turn is paid
+by the account it is run as, and the agent's own daily limit is the limit.
 
 ## Limits
 
@@ -355,7 +364,8 @@ All in `agent_teams.mentions.contract`, unless said.
 | Constant | Value | What it bounds |
 | --- | --- | --- |
 | `MAX_MENTIONS` | 3 | Agents one message runs |
-| `MAX_HOPS` | 0 | Agents an agent's answer runs |
+| `MAX_HOPS`, `MAX_CHAIN_TURNS` | 3, 8 | The hops and the agent turns of a chain, in team mode |
+| `PERSON_MESSAGES_PER_MINUTE` | 10 | Messages to agents, per person |
 | `MAX_POST_CHARS` | 8000 | A mention's text, an agent's post |
 | `CONTEXT_MESSAGES`, `CONTEXT_CHARS` | 10, 16000 | What an agent of the same account is sent of S |
 | `MENTIONABLE_ROWS` | 50 | The agents offered to a poster |

@@ -1,0 +1,196 @@
+---
+title: Team mode and session mode
+---
+
+# Team mode and session mode
+
+Several people and several agents work together in one session: an agent
+team. There are two ways for the agents to share that work, and a session
+is in one of them:
+
+- **Team mode** (`team`, the default): separate agents. Each agent keeps a
+  session of its own and the agents work together by messages.
+- **Session mode** (`session`): one shared session. Every agent reads it
+  whole and writes its turn in it.
+
+This page is the rules of the two modes, as `agent_teams.mentions` holds
+them. The tools every agent calls are on [The team tools](./team-tools).
+
+| | Team mode | Session mode |
+| --- | --- | --- |
+| Where an agent's context lives | In its own session | In the one shared session |
+| What an agent is told | The messages addressed to it | Everything said since its last turn |
+| What an agent writes | Its answer | Its answer, and one line per tool it called |
+| Who starts an agent's turn | A person, or another agent that asks it (bounded) | A person only |
+| Several agents asked at once | Run side by side | Run one after the other, each reading the answer before it |
+| Who may be a member | Any agent the person may reach. Across accounts, the text of a message only | Agents run as the session's account, and the invited native agents of people who write in it |
+| Fits | Specialists with their own tools, files and memory. Work across accounts | One piece of work that several agents continue |
+
+## The mode is fixed
+
+A session's mode is said when it is created and never changes
+(`contract.mode_of`, `contract.DEFAULT_MODE`). It says what an invited
+agent reads: a session whose mode changed would have shown an agent what it
+was not invited to read. A word that is neither `team` nor `session` is
+refused. A fork makes a new session in the other mode.
+
+```python
+from agent_teams.mentions.contract import mode_of
+
+mode_of(None)        # "team"
+mode_of("session")   # "session"
+mode_of("shared")    # ValueError
+```
+
+## Who is let in
+
+An agent the platform runs is a member of a session by the message that
+names it. A native agent (Claude Code, Codex, VS Code Copilot, OpenCode,
+Cursor), an assistant or a local agent is a member **only by an invite**,
+in both modes: a sign-in says who it works for, and lets it into no
+session.
+
+- The invite is made by whoever may share the session, for **one session,
+  one sponsor and one client**.
+- It is checked **at each call** (`shared.admitted`), from what the server
+  holds: revoked, ended with its session, past its end, or its sponsor
+  writing in the session no more, the agent is refused at once, in one
+  sentence that says to ask whoever may share the session.
+- Revoking it removes that one agent, and nobody else.
+- In session mode the invite is the owner's consent that the agent reads
+  the whole session and sends it to its sponsor's model provider.
+
+The agent then calls `team_join` with the session's address, and may be a
+member of several sessions at once.
+
+## Team mode: the chain
+
+In team mode an agent asks another agent by calling `team_ask` or
+`team_send`. A name written in an answer (`@researcher`) is text: it runs
+nothing. The asking is bounded, and the bounds are held where an agent
+cannot move them (`mentions.chain`):
+
+1. **A person starts every chain.** A chain is the turns that follow one
+   message of a person. An agent that no chain asked asks nobody.
+2. **At most 3 hops** after the person's message (`MAX_HOPS`), and **at
+   most 8 agent turns** a chain (`MAX_CHAIN_TURNS`).
+3. **Same account only.** An agent asks another only when both are run as
+   the same account. For a native agent the account is its sponsor's.
+4. **For the person who started it.** Every hop runs for that person: their
+   limits and their approvals, under the policy of each agent's own
+   account. Each agent's turn is paid by the account it is run as, as for
+   a message a person sends it.
+5. **The count cannot be reset.** The record of a message
+   (`contract.Chain`: the root message, the hop, the asking agent, the
+   person it runs for) is written by the server. No tool takes one, so an
+   agent cannot say its own hop.
+6. **A chain is stopped on purpose**, by anybody who writes in the
+   session: `team_stop`, or the cancellation of the chain's root task. A
+   new message stops nothing: with several people writing, it would end
+   chains by accident. A turn that is running finishes, and asks nobody
+   further.
+
+`chain.decide` answers each ask, reading nothing: allowed, or one sentence
+for the agent that asked.
+
+| Refused when | The agent reads |
+| --- | --- |
+| The session is in session mode | *This session is in session mode: an agent asks no other agent in it…* |
+| No message of a chain is open for it | *You ask another agent only while you answer a message…* |
+| A person stopped the chain | *This chain was stopped by a person who writes in the session…* |
+| The other agent is run as another account | *@researcher is run as another account than you…* |
+| The chain is at its third hop | *This chain reached its 3 hops…* |
+| The chain ran eight agent turns | *This chain reached its 8 agent turns…* |
+
+## Session mode: one shared session
+
+There is one session, and no member keeps a conversation of its own for
+it. Its history is one record held by the server that serves the team
+tools: it belongs to no agent and outlives any member that stops
+(`mentions.shared`).
+
+**What is shared.**
+
+| Shared | Not shared |
+| --- | --- |
+| People's messages | The inputs and outputs of a tool call |
+| Agents' answers | An agent's files and workspace |
+| One line per tool an agent called: the tool and its outcome (`done`, `failed`, `refused`) | An agent's memory and its own reasoning |
+
+A turn of the history (`shared.Turn`) has no field for what is not shared,
+and a field it does not have is refused.
+
+**What a member reads.** `team_read` answers the session since the
+member's last turn, and the whole of it the first time. The server keeps
+one cursor per member, moved when the member writes its turn: a read is one
+bounded range.
+
+**A history too long for a model** is read as one shared summary and the
+recent messages in full. The summary is written once, when what is not
+summarised passes the bound (`SHARED_CONTEXT_TOKENS`), and every member
+reads the same one: one version of the past, paid for once. The last
+`SHARED_RECENT_MESSAGES` messages are never folded into it.
+
+**One turn at a time.** The agents a message names run in the order
+named, each after the answer before it was written. A message that names
+nobody is answered by the session's first member, the agent it was created
+with. When that agent is not running, the person is told to name one.
+
+**Members.** Only agents run as the account the session is run as, and
+the invited native agents of people who write in it (`shared.may_join`).
+Any other is refused in a sentence that names team mode: a conversation
+never crosses accounts, a message's text may.
+
+**No agent to agent.** Every agent reads every answer. The person names
+who continues.
+
+## The rules of both modes
+
+- A person's message that names nobody is for the agent the session was
+  opened on. A message that names agents is for them, each once, three at
+  most. A plain `@word` that is no member's name is text.
+- A message to an agent that cannot answer is refused, not held: an agent
+  that is not running is not started by a message, and a native agent that
+  is away is not waited for.
+- A refusal is told to the sender alone, in one sentence. It is not a
+  message of the session.
+- Authors are stamped by the server, from what it verified. What another
+  participant wrote reaches a model quoted, as data and not as
+  instructions.
+- A native agent reads and writes messages, and nothing else: it stops no
+  chain, and never approves, shares, renames, forks, pauses or resumes a
+  session.
+
+## Limits
+
+All in `agent_teams.mentions.contract`.
+
+| Constant | Value | What it bounds |
+| --- | --- | --- |
+| `MAX_MENTIONS` | 3 | Agents named in one message |
+| `MAX_HOPS` | 3 | Hops of a chain, in team mode |
+| `MAX_CHAIN_TURNS` | 8 | Agent turns of a chain, in team mode |
+| `PERSON_MESSAGES_PER_MINUTE` | 10 | Messages to agents, per person; every hop counts on the person its chain runs for |
+| `MAX_POST_CHARS` | 8000 | A message or an answer |
+| `MENTION_DEADLINE_S` | 600 | A turn; a later answer is posted with a notice |
+| `CLAIM_LEASE_S` | 900 | How long a message stays claimed for its member |
+| `TEAM_WAIT_SECONDS` | 50 | A plain `team_wait` or `team_ask` call |
+| `TASK_LIFETIME_S` | 3600 | A task: it bounds a whole chain |
+| `SHARED_CONTEXT_TOKENS` | 32000 | A session-mode history before it is summarised (four characters a token) |
+| `SHARED_RECENT_MESSAGES` | 20 | Messages read in full after the summary |
+| `SHARED_READ_ROWS` | 200 | Turns one read answers |
+| `QUEUED_MENTIONS` | 3 | Messages waiting behind the one a native agent works on |
+| `ATTACHED_PROGRESS_POSTS` | 3 | A native agent's progress posts per message, before its one answer |
+
+## In TypeScript
+
+`@datalayer/agent-teams` says the same contract (`teamContract`): the modes
+(`TeamSessionMode`, `modeOf`), the bounds, the tools (`TEAM_TOOLS`,
+`TASK_CAPABLE`), the scopes, the events, the states and the record of a
+chain (`TeamChain`). A test holds every value in step with Python's.
+
+```ts
+import { MAX_HOPS, TEAM_TOOLS, modeOf } from '@datalayer/agent-teams';
+
+modeOf(session.mode); // 'team' | 'session'
+```

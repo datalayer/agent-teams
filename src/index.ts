@@ -5,3 +5,4 @@
  */
 
 export * from './orchestrationExtension.js';
+export * from './teamContract.js';

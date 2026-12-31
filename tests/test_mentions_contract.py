@@ -33,6 +33,7 @@ from agent_teams.mentions.contract import (
     attached_author,
 )
 from agent_teams.mentions.tokens import ATTACHED_LIFE_S
+from agent_teams.mentions.tokens import CLIENTS as TOKEN_CLIENTS
 
 AGENT = "01JAGENT000000000000000000"
 SESSION = "01JSESSION0000000000000000"
@@ -71,7 +72,7 @@ def test_a_post_holds_its_limits() -> None:
         to_agent_uid=AGENT,
         text="Review this.",
     )
-    assert post.uid == MESSAGE.lower() and post.hop == 0 and post.refs == []
+    assert post.uid == MESSAGE.lower() and post.chain is None and post.refs == []
     with pytest.raises(ValidationError):
         AgentPost(
             uid=MESSAGE,
@@ -79,13 +80,14 @@ def test_a_post_holds_its_limits() -> None:
             to_agent_uid=AGENT,
             text="x" * (MAX_POST_CHARS + 1),
         )
+    # A post says its place in a chain only as the server's record does: no hop of its own.
     with pytest.raises(ValidationError):
         AgentPost(
             uid=MESSAGE,
             from_address=f"{AGENT}:{SESSION}",
             to_agent_uid=AGENT,
             text="Go",
-            hop=MAX_HOPS + 1,
+            chain={"root": MESSAGE, "hop": MAX_HOPS + 1, "asker": AGENT, "person": "ann"},
         )
     with pytest.raises(ValidationError):
         AgentPost(uid=MESSAGE, from_address=AGENT, to_agent_uid=AGENT, text="Go")
@@ -117,7 +119,17 @@ def test_the_attached_kinds_and_deadlines_hold_together() -> None:
     assert REACHES == ("runtime", "a2a", "attached")
     assert "claude-code" in CLIENTS and "a2a" not in CLIENTS
     # A local Datalayer agent its sponsor's machine runs, as itself or behind AgentCore's contract.
-    assert CLIENTS == ("claude-code", "codex", "copilot", "datalayer", "agentcore", "other")
+    assert CLIENTS == (
+        "claude-code",
+        "codex",
+        "copilot",
+        "opencode",
+        "cursor",
+        "datalayer",
+        "agentcore",
+        "other",
+    )
+    assert CLIENTS == TOKEN_CLIENTS
     assert ATTACHED_TOKEN_S == ATTACHED_LIFE_S < ATTACH_REQUEST_S
     assert ATTACHED_TOKEN_S < MENTION_DEADLINE_S * 2
     assert INVITE_HOURS < INVITE_MAX_HOURS

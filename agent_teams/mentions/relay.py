@@ -51,7 +51,9 @@ nobody:
 
 Only a person's message relays (the host's `runs_mentions`), and never
 in a session a mention opened (its ``runs_on`` is ``{kind: session}``): an
-agent's answer runs no agent (`contract.MAX_HOPS` is 0). What is refused is
+agent's answer runs no agent: a name in an answer is text, and an agent asks
+another by calling the team tool `team_ask` (`mentions.tools`), within the
+bounds of a chain (`mentions.chain`). What is refused is
 told in one sentence to the poster alone, on S's ui socket (`ONLY_FOR`).
 """
 

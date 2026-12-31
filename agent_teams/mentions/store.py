@@ -1,0 +1,1264 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+"""What the team tools read and write: the records, and the three parts a server gives.
+
+The team tools (`mentions.tools`) hold no state and speak no protocol. A
+server that serves them gives three parts, and wires the tools to MCP:
+
+- a **store** (`TeamStore`): the sessions and their members, the messages
+  sent (`Request`), the counts of a chain and, in session mode, the history
+  and its summary;
+- a **deliverer** (`TeamDeliverer`): what starts a turn of a member that is
+  called, shows an answer in the session, tells a refusal to its sender
+  alone and publishes an event;
+- a **presence** (`TeamPresence`): who is present and what each says it is
+  doing, and the counts of posts and messages, all in memory.
+
+**A message sent is one record** (`Request`): its id is the id under which
+it is claimed, once per session, message and agent (`contract.turn_key`).
+A task and a message to a member are that same record (`task_state`), so a
+task survives a client that reconnects, and a message claimed again runs
+one turn. A claim is a lease (`contract.CLAIM_LEASE_S`).
+
+**Every read is bounded and keyed.** A member is read by its id, the
+members of a session in one read of `MENTIONABLE_ROWS` at most, a message
+by its id, the messages of a member and the turns of a history after a
+cursor with a limit. A claim checks the queue, counts the chain's turn and
+writes the record in one step. A wait is held open and answered the moment
+a message comes: nothing polls. Presence is read from memory.
+
+`MemoryStore` and `MemoryPresence` hold everything in one process: what a
+test uses, and what a server with one process may.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import (
+    Any,
+    Awaitable,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Tuple,
+)
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contract import (
+    CLAIM_LEASE_S,
+    DEFAULT_MODE,
+    MAX_POST_CHARS,
+    MENTIONABLE_ROWS,
+    SCOPES,
+    TASK_LIFETIME_S,
+    Chain,
+    Client,
+    MemberStatus,
+    Mode,
+    Reach,
+    RequestState,
+    RunsAs,
+    SessionInvite,
+    Sponsor,
+    TaskState,
+    agent_author,
+)
+from .safeguards import PersonRate, Safeguard
+from .shared import Summary, Turn
+
+__all__ = [
+    "Appended",
+    "Caller",
+    "ChainState",
+    "Claimed",
+    "Member",
+    "MemoryPresence",
+    "MemoryStore",
+    "Request",
+    "SessionRecord",
+    "TeamDeliverer",
+    "TeamEvent",
+    "TeamPresence",
+    "TeamStore",
+    "task_state",
+]
+
+
+class Caller(BaseModel):
+    """
+    Who calls a team tool, as the server verified it for that call.
+
+    Built by the server from the token it verified and a fresh read of what
+    that token's holder may do in the session: never from what a client sent.
+
+    Attributes
+    ----------
+    person_uid : str
+        The person the token names: who a person's call is from, and the
+        sponsor of a native agent or an assistant; ``""`` for an agent the
+        platform runs.
+    agent_uid : str
+        The agent that calls, ``""`` when the call is a person's own act.
+    name : str
+        How the session shows the caller.
+    handle : str
+        A person's handle, ``""`` for none.
+    emoji : str
+        An agent's emoji, ``""`` for none.
+    runs_as : RunsAs
+        The account an agent is run as; its sponsor's for a native agent.
+    scopes : frozenset of str
+        The scopes of its token (`contract.SCOPES`).
+    client : Client or None
+        A native agent's or an assistant's client.
+    sponsor : Sponsor or None
+        A native agent's or an assistant's sponsor.
+    client_id : str
+        The client that holds the token: a task belongs to the account and
+        the client that made it.
+    reads : bool
+        Whether the caller may read the session of this call.
+    writes : bool
+        Whether the caller may write in it. For a native agent: whether its
+        sponsor still may.
+    member : bool
+        Whether the agent that calls is a member of the session. For a
+        native agent, an assistant or a local agent it is not enough: its
+        invite is asked at each call (`shared.admitted`).
+    invite : SessionInvite or None
+        The invite the server holds for a native agent, an assistant or a
+        local agent in the session of this call; ``None`` for none.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    person_uid: str = ""
+    agent_uid: str = ""
+    name: str = ""
+    handle: str = ""
+    emoji: str = ""
+    runs_as: RunsAs
+    scopes: frozenset[str] = frozenset(SCOPES)
+    client: Optional[Client] = None
+    sponsor: Optional[Sponsor] = None
+    client_id: str = ""
+    reads: bool = False
+    writes: bool = False
+    member: bool = False
+    invite: Optional[SessionInvite] = None
+
+    @property
+    def key(self) -> str:
+        """
+        Say who the caller is, as the sender of a message is kept.
+
+        Returns
+        -------
+        str
+            ``agent:<uid>:<client>`` or ``person:<uid>:<client>``.
+        """
+        if self.agent_uid:
+            return f"agent:{self.agent_uid.upper()}:{self.client_id}"
+        return f"person:{self.person_uid}:{self.client_id}"
+
+    @property
+    def native(self) -> bool:
+        """
+        Whether the caller is a native agent or an assistant: an agent with a sponsor.
+
+        Returns
+        -------
+        bool
+            True for an agent that names its sponsor.
+        """
+        return bool(self.agent_uid) and self.sponsor is not None
+
+    def author(self, address: str) -> Dict[str, Any]:
+        """
+        Stamp the caller as the author of what it writes in a session.
+
+        Parameters
+        ----------
+        address : str
+            The session it writes in.
+
+        Returns
+        -------
+        dict
+            An agent's author (`contract.AgentAuthor`, with its client and
+            sponsor for a native agent), or a person's
+            (``{kind, uid, name, handle}``).
+        """
+        if not self.agent_uid:
+            return {
+                "kind": "person",
+                "uid": self.person_uid,
+                "name": " ".join(self.name.split())[:80] or self.handle or self.person_uid,
+                "handle": self.handle or None,
+            }
+        author: Dict[str, Any] = dict(
+            agent_author(self.agent_uid, self.name, self.emoji, address, self.runs_as)
+        )
+        if self.sponsor is not None:
+            author["client"] = self.client or "other"
+            author["sponsor"] = {
+                "uid": self.sponsor["uid"],
+                "name": " ".join(self.sponsor["name"].split())[:80],
+            }
+        return author
+
+
+class SessionRecord(BaseModel):
+    """
+    A session, as the team tools read it.
+
+    Attributes
+    ----------
+    address : str
+        ``<AGENT_ULID>:<SESSION_ULID>``.
+    mode : Mode
+        Its mode, fixed when it was created.
+    runs_as : RunsAs
+        The account the session's agent is run as: in session mode, the
+        account the session is run as.
+    first_member : str
+        The ULID of the agent the session was created with: it answers a
+        person's message that names nobody.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    address: str
+    mode: Mode = DEFAULT_MODE
+    runs_as: RunsAs
+    first_member: str
+
+
+class Member(BaseModel):
+    """
+    An agent that is a member of a session.
+
+    Attributes
+    ----------
+    agent_uid : str
+        Its ULID.
+    name : str
+        Its name, as people know it.
+    mention : str
+        What is typed to name it: ``@researcher``.
+    emoji : str
+        Its emoji, ``""`` for none.
+    runs_as : RunsAs
+        The account it is run as; its sponsor's for a native agent.
+    reach : Reach
+        How it is reached: ``runtime`` (the platform runs it), ``a2a`` (it
+        is hosted as a server elsewhere) or ``attached`` (a native agent or
+        an assistant, which waits for its messages itself).
+    running : bool
+        For an agent that is called: whether it is running now. A native
+        agent's presence is read from its waits (`TeamPresence`).
+    client : Client or None
+        A native agent's client.
+    sponsor : Sponsor or None
+        A native agent's sponsor. A native agent is a member only while an
+        invite lets it in: revoking the invite removes it.
+    session : str
+        In team mode, the address of its own session; ``""`` when it has none yet.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    agent_uid: str
+    name: str
+    mention: str
+    emoji: str = ""
+    runs_as: RunsAs
+    reach: Reach = "runtime"
+    running: bool = True
+    client: Optional[Client] = None
+    sponsor: Optional[Sponsor] = None
+    session: str = ""
+
+
+class Request(BaseModel):
+    """
+    A message sent to a member: the record its claim, its task and its answer are.
+
+    Attributes
+    ----------
+    id : str
+        The id it is claimed under, once: `contract.turn_key` of the
+        session, the message and the member.
+    seq : int
+        Its place among the session's messages sent, given by the store.
+    session : str
+        The session it was sent in.
+    message_id : str
+        The id of the message.
+    to : str
+        The ULID of the member it is for.
+    sender : str
+        Who sent it (`Caller.key`): only they read its state or cancel it.
+    author : dict
+        The sender, as the server stamped it.
+    text : str
+        What it says, as it was sent.
+    chain : Chain or None
+        In team mode, where it stands in its chain, written by the server.
+    then : tuple of str
+        In session mode, the members that answer after this one, in order.
+    same_account : bool
+        Whether the member is run as the account the session's agent is run
+        as: only then is it given the session's recent messages.
+    state : RequestState
+        ``delivered``, ``read``, ``answered`` or ``refused``.
+    answer : str
+        The member's answer, once ``answered``.
+    answered_by : dict
+        The member, as the server stamped it on its answer.
+    refusal : str
+        Why it was refused, in one sentence for the sender.
+    waits_for : str
+        Who has to answer before the member goes on, when it stopped on an
+        approval; ``""`` otherwise.
+    cancelled : bool
+        Whether its sender cancelled it.
+    created : float
+        When it was sent, in seconds.
+    deadline : float
+        When its answer is due: a later answer is posted with a notice.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    seq: int = 0
+    session: str
+    message_id: str
+    to: str
+    sender: str
+    author: Dict[str, Any]
+    text: str = Field(max_length=MAX_POST_CHARS)
+    chain: Optional[Chain] = None
+    then: Tuple[str, ...] = ()
+    same_account: bool = False
+    state: RequestState = "delivered"
+    answer: str = ""
+    answered_by: Dict[str, Any] = Field(default_factory=dict)
+    refusal: str = ""
+    waits_for: str = ""
+    cancelled: bool = False
+    created: float = 0.0
+    deadline: float = 0.0
+
+
+def task_state(request: Request) -> TaskState:
+    """
+    Say the state of the task a message sent is, as MCP Tasks names it.
+
+    Parameters
+    ----------
+    request : Request
+        The message's record.
+
+    Returns
+    -------
+    TaskState
+        ``cancelled`` for one its sender cancelled, ``completed`` once
+        answered, ``failed`` once refused, ``input_required`` while the
+        member waits for somebody's answer, ``working`` otherwise.
+    """
+    if request.cancelled:
+        return "cancelled"
+    if request.state == "answered":
+        return "completed"
+    if request.state == "refused":
+        return "failed"
+    return "input_required" if request.waits_for else "working"
+
+
+class TeamEvent(BaseModel):
+    """
+    An event the server publishes to the members that follow it.
+
+    Attributes
+    ----------
+    type : str
+        `contract.EVENT_MESSAGE` or `contract.EVENT_MEMBER_STATUS`.
+    session : str
+        The session it happened in.
+    to : str
+        The ULID of the one member it is for, ``""`` for every member.
+    data : dict
+        What it says: a message's request id, or a member and its status.
+        Never a message's text: a member reads it with a tool.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: Literal["team.message", "team.member_status"]
+    session: str
+    to: str = ""
+    data: Dict[str, Any] = Field(default_factory=dict)
+
+
+class Claimed(NamedTuple):
+    """What a claim answers."""
+
+    #: The record held: the one given, or the one claimed before it.
+    request: Request
+    #: Whether it was claimed already: nothing runs again.
+    known: bool = False
+    #: Why it was not claimed: ``full`` (too many wait for the member),
+    #: ``turns`` (the chain has none left), ``stopped`` (the chain was).
+    why: Literal["", "full", "turns", "stopped"] = ""
+
+
+class ChainState(NamedTuple):
+    """What the server counted on a chain."""
+
+    #: The agent turns run so far.
+    turns: int = 0
+    #: Whether a person stopped it.
+    stopped: bool = False
+
+
+class Appended(NamedTuple):
+    """What writing a turn of a history answers."""
+
+    #: The turn, with its place.
+    turn: Turn
+    #: What the turns after the summary weigh now: no read says whether a summary is due.
+    tail_tokens: int
+
+
+class TeamStore(Protocol):
+    """Where the state of the team tools is kept. Every read is keyed or bounded."""
+
+    def session(self, address: str) -> Awaitable[Optional[SessionRecord]]:
+        """Say a session, ``None`` for one not held."""
+        ...
+
+    def members(self, address: str) -> Awaitable[List[Member]]:
+        """Say the members of a session, `MENTIONABLE_ROWS` at most, in one read."""
+        ...
+
+    def member(self, address: str, agent_uid: str) -> Awaitable[Optional[Member]]:
+        """Read one member again, by its id: what a delivery is decided on."""
+        ...
+
+    def join(self, address: str, member: Member) -> Awaitable[None]:
+        """Hold a native agent, an assistant or a local agent as a member of a session."""
+        ...
+
+    def leave(self, address: str, agent_uid: str) -> Awaitable[None]:
+        """End an agent's membership of a session; what it wrote stays."""
+        ...
+
+    def claim(
+        self, request: Request, *, now: float, queue: int, most_turns: int
+    ) -> Awaitable[Claimed]:
+        """Claim a message for its member, once, in one step.
+
+        A message claimed before, its lease standing, is answered as it is
+        held (``known``). Else the step refuses a message past ``queue``
+        messages not yet handed to the member, and, for a message of a
+        chain, one whose chain was stopped or ran ``most_turns`` turns; it
+        counts the chain's turn and writes the record.
+        """
+        ...
+
+    def request(self, request_id: str) -> Awaitable[Optional[Request]]:
+        """Say a message sent, by its id."""
+        ...
+
+    def open_request(self, address: str, agent_uid: str) -> Awaitable[Optional[Request]]:
+        """Say the message a member works on: handed to it and not answered."""
+        ...
+
+    def wait_for(
+        self, address: str, agent_uid: str, seconds: float, *, now: float
+    ) -> Awaitable[Optional[Request]]:
+        """Hand a member its next message, marked ``read``, waiting ``seconds`` at most.
+
+        One is handed at a time: none while the member works on another.
+        Held open and answered the moment a message comes.
+        """
+        ...
+
+    def requests_for(
+        self, address: str, agent_uid: str, after: int, limit: int
+    ) -> Awaitable[List[Request]]:
+        """Say the messages sent to a member or by it, after a place, oldest first."""
+        ...
+
+    def mark(self, request_id: str, **changes: Any) -> Awaitable[Optional[Request]]:
+        """Write what changed of a message sent, in one write, and wake who waits for it."""
+        ...
+
+    def wait_answer(self, request_id: str, seconds: float) -> Awaitable[Optional[Request]]:
+        """Follow a message to its answer or its refusal, ``seconds`` at most: the record then."""
+        ...
+
+    def chain_state(self, address: str, root: str) -> Awaitable[ChainState]:
+        """Say what was counted on a chain."""
+        ...
+
+    def stop_chains(
+        self, address: str, sentence: str, *, now: float, root: str = ""
+    ) -> Awaitable[int]:
+        """Stop the chains running in a session (or the one of ``root``): how many were.
+
+        Asked on purpose alone (`tools.team_stop`, `tools.cancel`): a new
+        message stops nothing.
+
+        The messages of those chains not handed to a member yet are refused
+        with the sentence. A turn that is running finishes.
+        """
+        ...
+
+    def append_turn(self, address: str, turn: Turn) -> Awaitable[Appended]:
+        """Write one turn of a shared session, give it its place, and move its author's cursor."""
+        ...
+
+    def turns_after(self, address: str, seq: int, limit: int) -> Awaitable[List[Turn]]:
+        """Say the turns after a place, oldest first, ``limit`` at most."""
+        ...
+
+    def summary(self, address: str) -> Awaitable[Optional[Summary]]:
+        """Say the shared summary, ``None`` for a history with none."""
+        ...
+
+    def set_summary(
+        self, address: str, summary: Summary, *, was: int, folded_tokens: int
+    ) -> Awaitable[bool]:
+        """Write the summary when the one held still covers up to ``was``; else ``False``."""
+        ...
+
+    def cursor(self, address: str, agent_uid: str) -> Awaitable[int]:
+        """Say the place of a member's last turn, 0 for a member that wrote none."""
+        ...
+
+
+class TeamDeliverer(Protocol):
+    """What reaches the members and the people of a session. No agent sees it."""
+
+    def deliver(self, request: Request, member: Member) -> Awaitable[None]:
+        """Start a turn of a member that is called (``runtime``, ``a2a``), and return at once.
+
+        The member's answer comes back through `tools.team_reply`. A member
+        that cannot be started raises: the message is refused.
+        """
+        ...
+
+    def post(
+        self,
+        address: str,
+        author: Dict[str, Any],
+        text: str,
+        *,
+        message_id: str,
+        reply_to: str,
+        late: bool,
+        progress: bool,
+    ) -> Awaitable[None]:
+        """Show a member's post in the session, under its stamped author."""
+        ...
+
+    def refuse(self, address: str, reader: str, sentence: str) -> None:
+        """Tell a refusal to its sender alone (`Caller.key`); it is no message of the session."""
+        ...
+
+    def publish(self, event: TeamEvent) -> None:
+        """Publish an event to the members that follow it; never blocks."""
+        ...
+
+
+class TeamPresence(Protocol):
+    """Who is present and what is counted, read from memory: nothing is awaited."""
+
+    def guard(self, address: str, agent_uid: str) -> Safeguard:
+        """Say the safeguard of a native agent in a session: its waits, its posts."""
+        ...
+
+    def status(self, address: str, agent_uid: str) -> Optional[MemberStatus]:
+        """Say what a member said it is doing, ``None`` when it said nothing."""
+        ...
+
+    def set_status(self, address: str, agent_uid: str, status: MemberStatus) -> None:
+        """Keep what a member says it is doing."""
+        ...
+
+    def rate(self, person_uid: str) -> PersonRate:
+        """Say the count of the messages a person sends to agents."""
+        ...
+
+
+class MemoryPresence:
+    """Presence and counts held in one process."""
+
+    def __init__(self) -> None:
+        self._guards: Dict[Tuple[str, str], Safeguard] = {}
+        self._status: Dict[Tuple[str, str], MemberStatus] = {}
+        self._rates: Dict[str, PersonRate] = {}
+
+    def guard(self, address: str, agent_uid: str) -> Safeguard:
+        """
+        Say the safeguard of a native agent in a session, made at its first call.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The agent.
+
+        Returns
+        -------
+        Safeguard
+            Its waits and its posts.
+        """
+        key = (address, agent_uid)
+        guard = self._guards.get(key)
+        if guard is None:
+            guard = self._guards[key] = Safeguard()
+        return guard
+
+    def status(self, address: str, agent_uid: str) -> Optional[MemberStatus]:
+        """
+        Say what a member said it is doing.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+
+        Returns
+        -------
+        MemberStatus or None
+            ``None`` when it said nothing.
+        """
+        return self._status.get((address, agent_uid))
+
+    def set_status(self, address: str, agent_uid: str, status: MemberStatus) -> None:
+        """
+        Keep what a member says it is doing.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+        status : MemberStatus
+            ``working``, ``idle`` or ``blocked``.
+        """
+        self._status[(address, agent_uid)] = status
+
+    def rate(self, person_uid: str) -> PersonRate:
+        """
+        Say the count of the messages a person sends to agents, made at their first.
+
+        Parameters
+        ----------
+        person_uid : str
+            The person.
+
+        Returns
+        -------
+        PersonRate
+            Their minute.
+        """
+        rate = self._rates.get(person_uid)
+        if rate is None:
+            rate = self._rates[person_uid] = PersonRate()
+        return rate
+
+
+class _History:
+    """One shared session's history, in memory."""
+
+    __slots__ = ("cursors", "summary", "tail_tokens", "turns")
+
+    def __init__(self) -> None:
+        self.turns: List[Turn] = []
+        self.summary: Optional[Summary] = None
+        self.tail_tokens = 0
+        self.cursors: Dict[str, int] = {}
+
+
+class MemoryStore:
+    """
+    The state of the team tools, held in one process.
+
+    Every lookup is by key: a message by its id, a member's messages in
+    lists of their own, a chain by its root. A wait is an event set the
+    moment something comes.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: Dict[str, SessionRecord] = {}
+        self._members: Dict[str, Dict[str, Member]] = {}
+        self._requests: Dict[str, Request] = {}
+        self._claimed_at: Dict[str, float] = {}
+        #: (session, member) -> the ids of the messages not handed to it yet, oldest first.
+        self._queued: Dict[Tuple[str, str], List[str]] = {}
+        #: (session, member) -> the id of the message it works on.
+        self._open: Dict[Tuple[str, str], str] = {}
+        #: (session, agent) -> the ids of the messages sent to it or by it, oldest first.
+        self._of: Dict[Tuple[str, str], List[str]] = {}
+        self._seq: Dict[str, int] = {}
+        #: session -> root -> [turns, stopped, started].
+        self._chains: Dict[str, Dict[str, List[Any]]] = {}
+        self._came: Dict[Tuple[str, str], asyncio.Event] = {}
+        self._ended: Dict[str, asyncio.Event] = {}
+        self._histories: Dict[str, _History] = {}
+
+    # --- what a server writes as sessions and members come and go ---------------------------
+
+    def add_session(self, record: SessionRecord) -> None:
+        """
+        Hold a session.
+
+        Parameters
+        ----------
+        record : SessionRecord
+            The session, with its mode.
+
+        Raises
+        ------
+        ValueError
+            The session is held in another mode: a mode is fixed for a session's life.
+        """
+        held = self._sessions.get(record.address)
+        if held is not None and held.mode != record.mode:
+            raise ValueError(
+                f"Session {record.address} is in {held.mode} mode: a session's mode is "
+                "fixed when it is created."
+            )
+        self._sessions[record.address] = record
+        self._members.setdefault(record.address, {})
+
+    def add_member(self, address: str, member: Member) -> None:
+        """
+        Hold a member of a session, or what changed of it.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        member : Member
+            The member.
+
+        Raises
+        ------
+        ValueError
+            The session holds `MENTIONABLE_ROWS` members already.
+        """
+        members = self._members.setdefault(address, {})
+        if member.agent_uid not in members and len(members) >= MENTIONABLE_ROWS:
+            raise ValueError(f"A session holds {MENTIONABLE_ROWS} members at most.")
+        members[member.agent_uid] = member
+
+    # --- TeamStore --------------------------------------------------------------------------
+
+    async def session(self, address: str) -> Optional[SessionRecord]:
+        """
+        Say a session.
+
+        Parameters
+        ----------
+        address : str
+            Its address.
+
+        Returns
+        -------
+        SessionRecord or None
+            ``None`` for one not held.
+        """
+        return self._sessions.get(address)
+
+    async def members(self, address: str) -> List[Member]:
+        """
+        Say the members of a session.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+
+        Returns
+        -------
+        list of Member
+            `MENTIONABLE_ROWS` at most.
+        """
+        return list(self._members.get(address, {}).values())[:MENTIONABLE_ROWS]
+
+    async def member(self, address: str, agent_uid: str) -> Optional[Member]:
+        """
+        Read one member, by its id.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+
+        Returns
+        -------
+        Member or None
+            ``None`` for an agent that is no member.
+        """
+        return self._members.get(address, {}).get(agent_uid)
+
+    async def join(self, address: str, member: Member) -> None:
+        """
+        Hold an agent as a member of a session.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        member : Member
+            The member.
+        """
+        self.add_member(address, member)
+
+    async def leave(self, address: str, agent_uid: str) -> None:
+        """
+        End an agent's membership of a session.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+        """
+        self._members.get(address, {}).pop(agent_uid, None)
+
+    async def claim(self, request: Request, *, now: float, queue: int, most_turns: int) -> Claimed:
+        """
+        Claim a message for its member, once, in one step.
+
+        Parameters
+        ----------
+        request : Request
+            The message.
+        now : float
+            The time, in seconds.
+        queue : int
+            The messages not yet handed to the member, at most.
+        most_turns : int
+            The agent turns of a chain, at most.
+
+        Returns
+        -------
+        Claimed
+            The record held, whether it was claimed before, or why it was not.
+        """
+        held = self._requests.get(request.id)
+        if held is not None and (
+            held.state in ("answered", "refused")
+            or now - self._claimed_at[request.id] < CLAIM_LEASE_S
+        ):
+            return Claimed(held, known=True)
+        key = (request.session, request.to)
+        queued = self._queued.setdefault(key, [])
+        if request.state == "delivered" and len(queued) >= queue:
+            return Claimed(request, why="full")
+        if request.chain is not None:
+            chains = self._chains.setdefault(request.session, {})
+            state = chains.setdefault(request.chain.root, [0, False, now])
+            if state[1]:
+                return Claimed(request, why="stopped")
+            if state[0] >= most_turns:
+                return Claimed(request, why="turns")
+            state[0] += 1
+        seq = self._seq[request.session] = self._seq.get(request.session, 0) + 1
+        kept = request.model_copy(update={"seq": seq})
+        self._requests[kept.id] = kept
+        self._claimed_at[kept.id] = now
+        if held is None:
+            self._of.setdefault(key, []).append(kept.id)
+            asker = kept.chain.asker if kept.chain is not None else ""
+            if asker:
+                self._of.setdefault((kept.session, asker), []).append(kept.id)
+        if kept.state == "delivered":
+            if kept.id not in queued:
+                queued.append(kept.id)
+            self._event(key).set()
+        else:
+            self._open[key] = kept.id
+        return Claimed(kept)
+
+    async def request(self, request_id: str) -> Optional[Request]:
+        """
+        Say a message sent.
+
+        Parameters
+        ----------
+        request_id : str
+            Its id.
+
+        Returns
+        -------
+        Request or None
+            ``None`` for one not held.
+        """
+        return self._requests.get(request_id)
+
+    def _working_on(self, key: Tuple[str, str], now: Optional[float]) -> Optional[Request]:
+        """The message a member works on, ``None`` once answered or past its deadline."""
+        held = self._requests.get(self._open.get(key, ""))
+        if held is None or held.state != "read" or (now is not None and now >= held.deadline):
+            return None
+        return held
+
+    async def open_request(self, address: str, agent_uid: str) -> Optional[Request]:
+        """
+        Say the message a member works on.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+
+        Returns
+        -------
+        Request or None
+            The one handed to it and not answered; ``None`` for none.
+        """
+        return self._working_on((address, agent_uid), None)
+
+    def _event(self, key: Tuple[str, str]) -> asyncio.Event:
+        """The event set when a message comes for a member."""
+        event = self._came.get(key)
+        if event is None:
+            event = self._came[key] = asyncio.Event()
+        return event
+
+    def _hand(self, key: Tuple[str, str], now: float) -> Optional[Request]:
+        """Hand a member its oldest message not handed yet, unless it works on one."""
+        if self._working_on(key, now) is not None:
+            return None
+        queued = self._queued.get(key) or []
+        while queued:
+            held = self._requests.get(queued.pop(0))
+            if held is not None and held.state == "delivered":
+                handed = held.model_copy(update={"state": "read"})
+                self._requests[handed.id] = handed
+                self._open[key] = handed.id
+                return handed
+        return None
+
+    async def wait_for(
+        self, address: str, agent_uid: str, seconds: float, *, now: float
+    ) -> Optional[Request]:
+        """
+        Hand a member its next message, waiting for it.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+        seconds : float
+            How long to wait at most.
+        now : float
+            The time, in seconds.
+
+        Returns
+        -------
+        Request or None
+            The message, marked ``read``; ``None`` when none came.
+        """
+        key = (address, agent_uid)
+        handed = self._hand(key, now)
+        if handed is not None or seconds <= 0:
+            return handed
+        event = self._event(key)
+        event.clear()
+        try:
+            await asyncio.wait_for(event.wait(), seconds)
+        except asyncio.TimeoutError:
+            return None
+        return self._hand(key, now)
+
+    async def requests_for(
+        self, address: str, agent_uid: str, after: int, limit: int
+    ) -> List[Request]:
+        """
+        Say the messages sent to a member or by it.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+        after : int
+            The place after which they are read.
+        limit : int
+            How many at most.
+
+        Returns
+        -------
+        list of Request
+            Oldest first.
+        """
+        found: List[Request] = []
+        for request_id in self._of.get((address, agent_uid), []):
+            held = self._requests[request_id]
+            if held.seq > after:
+                found.append(held)
+                if len(found) == limit:
+                    break
+        return found
+
+    async def mark(self, request_id: str, **changes: Any) -> Optional[Request]:
+        """
+        Write what changed of a message sent.
+
+        Parameters
+        ----------
+        request_id : str
+            Its id.
+        **changes : Any
+            The fields that changed (``state``, ``answer``, ``answered_by``,
+            ``refusal``, ``waits_for``, ``cancelled``).
+
+        Returns
+        -------
+        Request or None
+            The record as it is now; ``None`` for one not held.
+        """
+        held = self._requests.get(request_id)
+        if held is None:
+            return None
+        marked = held.model_copy(update=changes)
+        self._requests[request_id] = marked
+        if marked.state in ("answered", "refused"):
+            key = (marked.session, marked.to)
+            queued = self._queued.get(key)
+            if queued and request_id in queued:
+                queued.remove(request_id)
+            ended = self._ended.pop(request_id, None)
+            if ended is not None:
+                ended.set()
+            # The member is free: the next message waiting for it is handed.
+            if self._queued.get(key):
+                self._event(key).set()
+        return marked
+
+    async def wait_answer(self, request_id: str, seconds: float) -> Optional[Request]:
+        """
+        Follow a message to its answer or its refusal.
+
+        Parameters
+        ----------
+        request_id : str
+            Its id.
+        seconds : float
+            How long to wait at most.
+
+        Returns
+        -------
+        Request or None
+            The record as it is then; ``None`` for one not held.
+        """
+        held = self._requests.get(request_id)
+        if held is None or held.state in ("answered", "refused") or seconds <= 0:
+            return held
+        ended = self._ended.get(request_id)
+        if ended is None:
+            ended = self._ended[request_id] = asyncio.Event()
+        try:
+            await asyncio.wait_for(ended.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+        return self._requests.get(request_id)
+
+    async def chain_state(self, address: str, root: str) -> ChainState:
+        """
+        Say what was counted on a chain.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        root : str
+            The id of the person's message the chain started with.
+
+        Returns
+        -------
+        ChainState
+            Its turns, and whether it was stopped.
+        """
+        state = self._chains.get(address, {}).get(root)
+        return ChainState(state[0], state[1]) if state else ChainState()
+
+    async def stop_chains(self, address: str, sentence: str, *, now: float, root: str = "") -> int:
+        """
+        Stop the chains running in a session.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        sentence : str
+            What the messages not handed yet are refused with.
+        now : float
+            The time, in seconds.
+        root : str
+            The one chain to stop; every chain of the session when ``""``.
+
+        Returns
+        -------
+        int
+            How many chains were stopped.
+        """
+        chains = self._chains.get(address, {})
+        stopped = set()
+        for name in [root] if root else list(chains):
+            state = chains.get(name)
+            if state is None:
+                continue
+            if now - state[2] > TASK_LIFETIME_S:
+                # Past its task's life: nothing of it runs any more.
+                del chains[name]
+            elif not state[1]:
+                state[1] = True
+                stopped.add(name)
+        if stopped:
+            for key, queued in self._queued.items():
+                if key[0] != address:
+                    continue
+                for request_id in list(queued):
+                    held = self._requests[request_id]
+                    if held.chain is not None and held.chain.root in stopped:
+                        await self.mark(request_id, state="refused", refusal=sentence)
+        return len(stopped)
+
+    async def append_turn(self, address: str, turn: Turn) -> Appended:
+        """
+        Write one turn of a shared session.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        turn : Turn
+            The turn.
+
+        Returns
+        -------
+        Appended
+            The turn with its place, and what the turns after the summary weigh.
+        """
+        history = self._histories.setdefault(address, _History())
+        placed = turn.model_copy(update={"seq": len(history.turns) + 1})
+        history.turns.append(placed)
+        history.tail_tokens += placed.tokens
+        if placed.author.get("kind") == "agent":
+            history.cursors[str(placed.author.get("uid") or "")] = placed.seq
+        return Appended(placed, history.tail_tokens)
+
+    async def turns_after(self, address: str, seq: int, limit: int) -> List[Turn]:
+        """
+        Say the turns after a place.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        seq : int
+            The place.
+        limit : int
+            How many at most.
+
+        Returns
+        -------
+        list of Turn
+            Oldest first.
+        """
+        history = self._histories.get(address)
+        # A turn's place is its index plus one: a slice, never a scan.
+        return history.turns[seq : seq + limit] if history is not None else []
+
+    async def summary(self, address: str) -> Optional[Summary]:
+        """
+        Say the shared summary.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+
+        Returns
+        -------
+        Summary or None
+            ``None`` for a history with none.
+        """
+        history = self._histories.get(address)
+        return history.summary if history is not None else None
+
+    async def set_summary(
+        self, address: str, summary: Summary, *, was: int, folded_tokens: int
+    ) -> bool:
+        """
+        Write the summary when the one held still covers up to ``was``.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        summary : Summary
+            The new summary.
+        was : int
+            The place the summary held covered when the new one was made, 0 for none.
+        folded_tokens : int
+            What the turns it takes in weigh.
+
+        Returns
+        -------
+        bool
+            ``False`` when another summary was written meanwhile: nothing is written.
+        """
+        history = self._histories.setdefault(address, _History())
+        if (history.summary.upto if history.summary is not None else 0) != was:
+            return False
+        history.summary = summary
+        history.tail_tokens = max(0, history.tail_tokens - folded_tokens)
+        return True
+
+    async def cursor(self, address: str, agent_uid: str) -> int:
+        """
+        Say the place of a member's last turn.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+
+        Returns
+        -------
+        int
+            0 for a member that wrote none.
+        """
+        history = self._histories.get(address)
+        return history.cursors.get(agent_uid, 0) if history is not None else 0

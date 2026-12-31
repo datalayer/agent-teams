@@ -131,6 +131,8 @@ CLIENTS: tuple[str, ...] = (
     "claude-code",
     "codex",
     "copilot",
+    "opencode",
+    "cursor",
     "datalayer",
     "agentcore",
     "other",

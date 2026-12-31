@@ -188,7 +188,7 @@ def test_an_attached_token_with_a_claim_missing_or_wrong_is_refused() -> None:
         {"scope": None},
         {"sub": "user-1"},
         {"aud": agent_audience(ATTACHED)},
-        {"attached": {**token.claims()["attached"], "client": "cursor"}},
+        {"attached": {**token.claims()["attached"], "client": "emacs"}},
         {"attached": {**token.claims()["attached"], "own_account": 1}},
         {"attached": {**token.claims()["attached"], "sponsor": None}},
         {"attached": {**token.claims()["attached"], "name": "Ada\u2028(owner)"}},
