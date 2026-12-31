@@ -188,7 +188,7 @@ export function modeOf(value: unknown): TeamSessionMode {
   if (value === undefined || value === null) {
     return DEFAULT_MODE;
   }
-  if (value === TEAM_MODE || value === SESSION_MODE) {
+  if (value === 'team' || value === 'session') {
     return value;
   }
   throw new Error(`A session's mode is one of ${MODES.join(', ')}: ${JSON.stringify(value)} is neither.`);

@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 1.1.20
+
+- The TypeScript contract builds: `modeOf` narrows its value to a mode. 1.1.19 was tagged and not published.
+
 ## 1.1.19
 
 - **A session has a mode, fixed when it is created** (`contract.Mode`, `mode_of`, `DEFAULT_MODE`): team mode (`team`, the default: separate agents, each with a session of its own, that work together by messages) and session mode (`session`: one shared session every agent reads whole). A word that is neither is refused.
