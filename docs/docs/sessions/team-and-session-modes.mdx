@@ -133,13 +133,30 @@ reads the same one: one version of the past, paid for once. The last
 `SHARED_RECENT_MESSAGES` messages are never folded into it.
 
 **One turn at a time.** The session has one place, held by the turn that
-runs. The agents a message names run in the order named, each after the
-answer before it was written. Every other turn takes its place in the
-same order: another person's message, a wake-up's turn and a ready item's
-turn that come while a turn runs wait in line, and start when the turn
-before them ended (answered, refused, or past its time). No turn runs
-beside another. A turn in line is read `delivered` by its sender, and its
-time runs from the moment it starts. A message that names nobody is
+runs. Every turn takes its place in the same order: a person's message, a
+wake-up's turn and a ready item's turn that come while a turn holds the
+place wait in line. A turn in line is read `delivered` by its sender, its
+member answers nothing of it before its turn (`team_reply` is refused),
+and its time runs from the moment it starts. Two things hold, whatever
+comes while a turn ends:
+
+- **Exactly one turn holds the place**, from its start until its answer
+  is recorded and the place is handed on. An answer frees nothing by
+  itself: it is written, shown, recorded in the history, and only then is
+  the place handed on, in one step of the store. A message that comes
+  meanwhile waits in line.
+- **The agents a message names answer before the line moves**, in the
+  order named, each after the answer before it was recorded. One that is
+  not running, or cannot be started, is passed over and the one named
+  after it runs: what came later never runs between two of them. The
+  same holds for a turn in line whose agent cannot answer when its turn
+  comes.
+
+A turn that ended keeps the place a minute for its handover
+(`tools.HANDOVER_S`). A place nobody handed on (a server that stopped
+between an answer and its handover, a turn past its time that nobody
+closed) is taken up by the next message that comes, which first runs what
+followed that turn. A message that names nobody is
 answered by the session's first member, the agent it was created with.
 When that agent is not running, the person is told to name one.
 
@@ -185,6 +202,10 @@ All in `agent_teams.mentions.contract`.
 | `TEAM_WAIT_SECONDS` | 50 | A plain `team_wait` or `team_ask` call |
 | `TASK_LIFETIME_S` | 3600 | A task: it bounds a whole chain |
 | `SHARED_CONTEXT_TOKENS` | 32000 | A session-mode history before it is summarised (four characters a token) |
+| `CHARS_PER_TOKEN` | 4 | The characters one token is counted as, with no tokenizer |
+| `TURN_TEXT_CHARS` | 32000 | The text of a turn: the message as its agent reads it, with who asks |
+| `TURN_CONTEXT_CHARS` | 128000 | The context of a turn, a field of its own: what was said in a shared session before the message (`SHARED_CONTEXT_TOKENS` tokens). Never sent to an agent of another account |
+| `TURN_CHARS` | 160002 | The whole an agent takes for one turn: the context, a blank line, the text (`contract.turn_whole`, the one place both bounds are checked) |
 | `SHARED_RECENT_MESSAGES` | 20 | Messages read in full after the summary |
 | `SHARED_READ_ROWS` | 200 | Turns one read answers |
 | `QUEUED_MENTIONS` | 3 | Messages waiting behind the one a native agent works on |

@@ -54,6 +54,14 @@ export const CLAIM_LEASE_S = 900;
 
 /** The bound of a history in session mode, in tokens: past it, the past is read as one shared summary. */
 export const SHARED_CONTEXT_TOKENS = 32000;
+/** The characters one token is counted as, with no tokenizer: what turns a bound in tokens into characters. */
+export const CHARS_PER_TOKEN = 4;
+/** The longest text of a turn, in characters: the message as its agent is to read it, with the lines that say who asks. */
+export const TURN_TEXT_CHARS = 32000;
+/** The longest context of a turn, in characters: what was said in a shared session before the message, sent beside the text and never in it. `SHARED_CONTEXT_TOKENS * CHARS_PER_TOKEN`. None is sent to an agent of another account. */
+export const TURN_CONTEXT_CHARS = 128000;
+/** The most an agent takes for one turn, in characters: the context, the blank line between, and the text. */
+export const TURN_CHARS = 160002;
 /** The messages read in full after the shared summary, at least. */
 export const SHARED_RECENT_MESSAGES = 20;
 /** The turns one read of a session-mode history answers at most. */

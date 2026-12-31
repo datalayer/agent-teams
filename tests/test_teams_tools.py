@@ -1215,22 +1215,6 @@ async def test_a_native_agent_is_handed_a_turn_in_line_only_when_its_turn_comes(
     assert out.message.answer_within_s == MENTION_DEADLINE_S
 
 
-async def test_a_line_whose_turn_ended_with_nobody_to_pass_it_on_moves_at_the_next_claim(
-    world: World,
-) -> None:
-    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
-    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
-    # The writer's turn ends with nothing run after it: a stop between the two.
-    await world.store.mark(turn_key(S2, "m1", W), state="answered", answer="Mine.")
-    assert _started(world) == [W]
-    said = await tools.person_said(world.team, person("cy"), S2, "@assistant and you", "m3")
-    # Nobody goes before a turn in line: the researcher runs, the newcomer waits behind it.
-    assert [request.state for request in said.requests] == ["delivered"]
-    assert _started(world) == [W, R]
-    await _answer(world, R, "m2")
-    assert _started(world) == [W, R, OWN]
-
-
 async def test_in_team_mode_turns_run_side_by_side_and_nothing_waits_in_line(world: World) -> None:
     store = Counted(world.store)
     team = dataclasses.replace(world.team, store=store)

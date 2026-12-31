@@ -848,3 +848,83 @@ async def test_a_wake_up_s_turn_whose_agent_stopped_while_it_waited_in_line_is_l
     assert [uid for _, uid in world.deliverer.delivered] == [W, R]
     lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
     assert [(e.person, e.data["wake_id"]) for e in lost] == [("ann", out.wake_ups[0].wake_id)]
+
+
+async def test_a_wake_up_that_fired_once_is_lost_when_its_agent_stopped_while_its_turn_waited(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    request_id = await wired.working("@writer", "m1", S2)
+    out = await tools.team_wake(
+        wired.team,
+        agent(W, "Writer"),
+        WakeIn(session=S2, action="set", when="in 10m", note="Review the draft."),
+    )
+    wake_id = out.wake_ups[0].wake_id
+    await _answer(wired, request_id, W, S2)
+    world.clock.at += 500
+    running = await wired.working("@researcher", "m2", S2)
+    world.clock.at += 100
+    due = world.clock.at
+    assert await tools.wakes_due(wired.team) == 1
+    # It fired once: nothing is kept of it while its turn waits in line. Whose it is and
+    # when it was due are kept with the turn.
+    assert await wired.scheduler.get(wake_id) is None
+    turn = await world.store.request(world.deliverer.events[-1].data["request_id"])
+    assert turn is not None and turn.in_line
+    assert (turn.belongs_to, turn.due, turn.person) == ("ann", due, "")
+    held = await world.store.member(S2, W, None)
+    assert held is not None
+    world.store.add_member(S2, held.model_copy(update={"running": False}))
+    world.clock.at += 200
+    await _answer(wired, running, R, S2)
+    # Its turn came and its agent was not running: its person is told, with the time it was due.
+    assert [uid for _, uid in world.deliverer.delivered] == [W, R]
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert [(e.person, e.to, e.data) for e in lost] == [
+        (
+            "ann",
+            "",
+            {
+                "wake_id": wake_id,
+                "member": W,
+                "due": datetime.fromtimestamp(due, timezone.utc).isoformat(),
+            },
+        )
+    ]
+
+
+async def test_a_wake_up_lost_again_after_it_ran_tells_its_person_again(wired: Wired) -> None:
+    world = wired.world
+    await wired.working()
+    every = await wired.set("every 10m")
+    await _answer(wired, world.deliverer.delivered[-1][0])
+    await _stopped(wired)
+    for _ in range(3):
+        world.clock.at += 600
+        assert await tools.wakes_due(wired.team) == 0
+    # Running again, it is woken; stopped again, its next occurrences are lost anew.
+    await _stopped(wired, running=True)
+    world.clock.at += 600
+    assert await tools.wakes_due(wired.team) == 1
+    await _answer(wired, world.deliverer.delivered[-1][0])
+    await _stopped(wired)
+    before = await wired.scheduler.get(every)
+    assert before is not None and before.lost == 0.0
+    for _ in range(3):
+        world.clock.at += 600
+        assert await tools.wakes_due(wired.team) == 0
+    # Once each loss, never once per occurrence: two events, each with its own id and
+    # its own place in the log, each saying the occurrence its loss started with.
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert len(lost) == 2 and lost[0].id != lost[1].id and 0 < lost[0].cursor < lost[1].cursor
+    assert [e.data["due"] for e in lost] == [
+        datetime.fromtimestamp(NOW + 600, timezone.utc).isoformat(),
+        datetime.fromtimestamp(before.due, timezone.utc).isoformat(),
+    ]
+    followed = await world.store.events_after(S, "", 0, 50)
+    assert [e.id for e in followed.events if e.type == "team.wake_lost"] == []
+    # The same loss told again (a stop between the telling and the keeping) is the same event.
+    assert not await tools._wake(wired.team, before, before.due)
+    again = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert {(e.id, e.cursor) for e in again} == {(e.id, e.cursor) for e in lost}

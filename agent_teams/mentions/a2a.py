@@ -69,9 +69,11 @@ from pydantic import ValidationError
 from .contract import (
     EXTENSION_URI,
     EXTENSIONS_HEADER,
+    TURN_TEXT_CHARS,
     MentionMetadata,
     mention_extension,
     turn_key,
+    turn_whole,
 )
 from .host import NoSessionKeys, host
 from .presented import _KEYS  # noqa: F401 - the one set of keys, as a test holds it
@@ -94,8 +96,12 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 REFUSED = -32000
 
-#: The longest text a mention is sent with: the quoted mention and its context.
-MAX_TEXT = 32000
+#: The longest text a mention is sent with (`contract.TURN_TEXT_CHARS`): the
+#: message as its agent reads it. The context of a shared session is sent
+#: beside it, in a field of its own with its own bound
+#: (`contract.TURN_CONTEXT_CHARS`), and the agent takes the two
+#: (`contract.turn_whole`, `contract.TURN_CHARS`).
+MAX_TEXT = TURN_TEXT_CHARS
 
 _ULID = re.compile(r"[0-9A-Za-z]{26}")
 
@@ -136,6 +142,7 @@ def mention_call(
     verified: bool,
     context_id: str = "",
     stream: bool = True,
+    context: str = "",
 ) -> MentionCall:
     """
     Build the A2A call that hands a mention to the agent it names.
@@ -143,6 +150,12 @@ def mention_call(
     The one credential in it is a mention token `sign` signs for this
     mention: this agent, this session, this message, this text, sixty
     seconds. No sign-in of the poster is asked for, and none is sent.
+
+    The text and the context are two fields, each with its own bound
+    (`contract.TURN_TEXT_CHARS`, `contract.TURN_CONTEXT_CHARS`): the text
+    is the message's text part, the context goes in the mention's metadata.
+    The token is signed for the whole the agent takes of them
+    (`contract.turn_whole`), so neither is changed on the way.
 
     Parameters
     ----------
@@ -171,6 +184,10 @@ def mention_call(
         continue; ``""`` opens one.
     stream : bool
         ``message/stream`` (the default) or ``message/send``.
+    context : str
+        What was said in a shared session before the message, for an agent
+        run as the session's account; ``""`` for none (team mode, and an
+        agent of another account).
 
     Returns
     -------
@@ -183,16 +200,17 @@ def mention_call(
         When what is given is not a mention (an id that is no ULID, a
         message id, a name with a line break).
     ValueError
-        When the text is empty or too long.
+        When the text is empty or too long, or the context too long: one
+        sentence (`contract.TURN_TEXT_REFUSED`, `contract.TURN_CONTEXT_REFUSED`).
     """
     sent = _sent(text)
-    if not sent or len(sent) > MAX_TEXT:
-        raise ValueError(f"A mention is sent as text, of 1 to {MAX_TEXT} characters.")
+    before = _sent(context)
+    whole = turn_whole(sent, before)
     mention = MentionToken(
         agent_uid=agent_uid.upper(),
         session=session.upper(),
         message_id=message_id,
-        text_sha256=text_sha256(sent),
+        text_sha256=text_sha256(whole),
         poster=poster,
         runs_as=runs_as,
         verified=verified,
@@ -215,6 +233,7 @@ def mention_call(
                 "poster": poster.uid,
                 "message_id": message_id,
                 "runs_as": dict(agent_runs_as),
+                **({"context": before} if before else {}),
             }
         },
     }
@@ -618,13 +637,11 @@ async def answer(agent_uid: str, request: Request) -> Any:
             INVALID_PARAMS,
             f"The mention in the message's metadata[{EXTENSION_URI}] does not hold: {wrong}.",
         )
-    text = _text_of(message)
-    if not text or len(text) > MAX_TEXT:
-        return _error(
-            request_id,
-            INVALID_PARAMS,
-            f"A mention is sent as text, of 1 to {MAX_TEXT} characters.",
-        )
+    try:
+        # The two bounds, where the sender checked them: the agent takes this whole.
+        text = turn_whole(_text_of(message), said.context)
+    except ValueError as too_long:
+        return _error(request_id, INVALID_PARAMS, str(too_long))
     context_id = str(message.get("contextId") or "").strip().upper()
     if context_id and not _ULID.fullmatch(context_id):
         return _error(
