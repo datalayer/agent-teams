@@ -13,6 +13,13 @@ agents named run. A text that names nobody, or that names S's own agent, is
 answered from the text alone; any other reads who may be named, once, and
 hands the list on to the relay.
 
+What S's own agent is typed as is said with the answer (`Addressed.own`) and
+held on S from the first message that names somebody (`own_names`), from
+what was read anyway: the host tells it to the own agent's model as an
+instruction of its turn (`envelope.own_agent_told`), so that it knows a
+message naming it is its own to answer. A session nobody was named in holds
+none, and its agent is told nothing.
+
 As the message is accepted, `relay_mentions` schedules one task beside it —
 never holding up the poster's stream, and costing nothing when the text names
 nobody:
@@ -54,7 +61,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, NamedTuple, Optional, Set
+from typing import Any, AsyncIterator, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .contract import (
     CONTEXT_MESSAGES,
@@ -85,6 +92,7 @@ __all__ = [
     "addressed",
     "answered",
     "forget",
+    "own_names",
     "posting_lock",
     "reason_of",
     "relay_mentions",
@@ -218,10 +226,50 @@ class Addressed(NamedTuple):
     invited: Optional[List[Mentionable]] = None
     #: Why who may be mentioned was not read, when the read failed.
     failed: Optional[BaseException] = None
+    #: What S's own agent is typed as (`own_names`); empty in a session
+    #: nobody was named in.
+    own: Tuple[str, ...] = ()
 
 
 #: A message S's own agent answers, nothing read.
 OWN_AGENT = Addressed(False)
+
+#: The attribute of a held session holding what its own agent is typed as (`own_names`).
+_OWN = "_mentions_own"
+
+
+def own_names(live: Any) -> Tuple[str, ...]:
+    """
+    Say what a session's own agent is typed as, as far as its messages told.
+
+    Held on the session from its first message that names somebody
+    (`addressed`), in memory: nothing is read.
+
+    Parameters
+    ----------
+    live : LiveSession
+        The session.
+
+    Returns
+    -------
+    tuple of str
+        The names, compared form (`names.mention_key`), those ai-agents says
+        first; empty in a session nobody was named in.
+    """
+    return tuple(getattr(live, _OWN, ()))
+
+
+def _typed_as(live: Any, own: Iterable[str], listed: Iterable[str] = ()) -> Tuple[str, ...]:
+    """Hold on S what its own agent is typed as, and say it: the names
+    ai-agents says (``listed``) first, then those held, then its id and name.
+    """
+    typed: List[str] = []
+    for name in (*sorted(listed), *own_names(live), *sorted(own)):
+        # Only what can be typed: a name with a space in it names nobody.
+        if name not in typed and named_in(f"@{name}") == [name]:
+            typed.append(name)
+    setattr(live, _OWN, tuple(typed))
+    return tuple(typed)
 
 
 def _own_listed_for() -> Any:
@@ -256,6 +304,10 @@ async def addressed(live: Any, text: str, caller: Any) -> Addressed:
     mentioned once; hand the answer to `relay_mentions`, which reads nothing
     again.
 
+    What S's own agent is typed as is said with it (``own``) once a message
+    of S named somebody, from its id and name and from what was read: never
+    a read of its own. A text that names nobody says the names S holds.
+
     Parameters
     ----------
     live : LiveSession
@@ -272,31 +324,34 @@ async def addressed(live: Any, text: str, caller: Any) -> Addressed:
     """
     names = named_in(text)
     if not names:
-        return OWN_AGENT
+        # Nothing read: the names S holds, none in a session nobody was named in.
+        held = own_names(live)
+        return Addressed(False, own=held) if held else OWN_AGENT
     if (live.runs_on or {}).get("kind") == RELAYED or not host().runs_mentions(caller):
         return OWN_AGENT
     own = _own_mentions(live)
     if any(name in own for name in names):
-        return OWN_AGENT
+        return Addressed(False, own=_typed_as(live, own))
     try:
         known = list(await _mentionable_for()(live, caller))
         own_listed = set(await _own_listed_for()(live, caller))
     except Exception as error:  # noqa: BLE001 - not read: S's own agent answers, the relay says why
-        return Addressed(False, failed=error)
+        return Addressed(False, failed=error, own=_typed_as(live, own))
+    typed = _typed_as(live, own, own_listed)
     try:
         # The rows of the same answer, held: nothing more is asked.
         invited = list(await _invited_for()(live, caller))
     except Exception:  # noqa: BLE001 - only a sentence rides on it
         invited = []
     if any(name in own_listed for name in names):
-        return Addressed(False, known, invited)
+        return Addressed(False, known, invited, own=typed)
     away = _away(live, invited) - own - own_listed
     others = {mention_key(agent["mention"]) for agent in known} | away
     # A name nobody here is typed as may be S's own agent's, by a name not
     # read: it answers, whoever else the message names.
     if any(name not in others for name in names):
-        return Addressed(False, known, invited)
-    return Addressed(True, known, invited)
+        return Addressed(False, known, invited, own=typed)
+    return Addressed(True, known, invited, own=typed)
 
 
 def relay_mentions(

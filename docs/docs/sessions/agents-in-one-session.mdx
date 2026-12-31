@@ -286,6 +286,18 @@ The text is **untrusted input by construction**:
 An agent's post in S is kept quoted the same way (`envelope.quoted_post`),
 so S's own agent reads another agent's answer as data.
 
+A person's message for other agents alone is kept quoted too, under who
+posted it and for which agents: at its later turns S's own agent reads it as
+data that asks nothing of it, never as a request waiting for its answer. Its
+person's words are kept whole, and people read them as they were said.
+
+Once a message of S names somebody, S's own agent is told what it is typed
+as with each of its turns, as an instruction (`envelope.own_agent_told`): a
+message that names it, alone or with other agents, is its own to answer. The
+names come from what was read to say who the message is for
+(`relay.Addressed.own`): nothing more is read, and a session nobody was named
+in is told nothing.
+
 The quote protects the model that reads it. It is not an access control:
 the relay service applies it, and a person who may open the agent could
 type the same words in a session of it.

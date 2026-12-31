@@ -227,14 +227,53 @@ async def test_a_message_naming_nobody_or_its_own_agent_reads_nothing(
 ) -> None:
     reads = _counted(_row("researcher", 1))
     live = StandInSession(OWN, SESSION)
+    assert await relay.addressed(live, "no name, ada@example.com", ADA) is relay.OWN_AGENT
     for text in (
-        "no name, ada@example.com",
         "@writer go on",
         "@Writer, and @researcher too",
         "@researcher first, then @writer.",
     ):
-        assert await relay.addressed(live, text, ADA) is relay.OWN_AGENT, text
+        read = await relay.addressed(live, text, ADA)
+        assert not read.elsewhere and read.known is None, text
     assert reads == []
+
+
+async def test_its_own_agents_names_are_said_from_what_was_read_anyway(
+    mentions_host: StandInHost,
+) -> None:
+    """The names go with the answer, held on the session: never a read of their own."""
+    asked = _listed(
+        _row("researcher", 1),
+        {"agent_uid": "", "name": "", "mention": "@team-scribe", "reach": mentionable.OWN},
+    )
+    live = StandInSession(OWN, SESSION)
+    # Nobody was named in the session yet: nothing is said, nothing held.
+    assert await relay.addressed(live, "go on", ADA) is relay.OWN_AGENT
+    assert relay.own_names(live) == ()
+    # Named by its name: said from the session alone.
+    assert (await relay.addressed(live, "@writer and @researcher: both", ADA)).own == ("writer",)
+    assert asked == []
+    # Another agent named: the one read of who may be mentioned says its name too.
+    read = await relay.addressed(live, "@researcher alone", ADA)
+    assert read.elsewhere and read.own == ("team-scribe", "writer")
+    assert len(asked) == 1
+    # A message that names nobody says the names held, with nothing read.
+    read = await relay.addressed(live, "Say: connected.", ADA)
+    assert not read.elsewhere and read.own == ("team-scribe", "writer")
+    assert relay.own_names(live) == ("team-scribe", "writer")
+    assert len(asked) == 1
+
+
+async def test_a_list_not_read_still_says_its_own_agents_name(
+    mentions_host: StandInHost,
+) -> None:
+    async def lister(address: str, bearer: str) -> Any:
+        raise mentionable.NotListed(503, "ai-agents did not say who may be mentioned.")
+
+    mentionable.use_lister(lister)
+    live = StandInSession(OWN, SESSION)
+    read = await relay.addressed(live, "@researcher hi", ADA)
+    assert not read.elsewhere and read.failed is not None and read.own == ("writer",)
 
 
 async def test_a_plain_word_is_its_sessions_own_agents(mentions_host: StandInHost) -> None:

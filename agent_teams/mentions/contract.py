@@ -93,6 +93,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing_extensions import NotRequired, TypedDict
 
 __all__ = [
+    "FOR_AGENTS_KEY",
     "FOR_OTHERS_EVENT",
     "A2A_PATH",
     "CARD_PATH",
@@ -179,6 +180,12 @@ RELAYED = "session"
 #: run holds no answer, and the agents named post theirs. Its value is
 #: ``{"message_id": <the message's id in the session>}``.
 FOR_OTHERS_EVENT = "team.for_others"
+
+#: The key of a kept message's metadata naming the agents it is for, when it
+#: is a person's for other agents alone: kept quoted, as the session's own
+#: agent's model reads it (`envelope.quoted_post`); people read it with its
+#: quote taken away.
+FOR_AGENTS_KEY = "for_agents"
 
 #: The key of a ``said`` op's body naming the one reader it is told to
 #: (`reader_key`): the ui socket delivers it to nobody else.
