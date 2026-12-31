@@ -250,12 +250,14 @@ __all__ = [
     "EVENT_ITEM_BLOCKED",
     "EVENT_ITEM_FINISHED",
     "EVENT_ITEM_READY",
+    "EVENT_ITEM_RELEASED",
     "EVENT_LEASE_ENDING",
     "EVENT_LOG_ROWS",
     "EVENT_POLL_S",
     "WAKE_SESSION_PENDING",
     "EVENT_TURN_ENDING",
     "EVENT_WAKE",
+    "EVENT_WAKE_LOST",
     "ITEM_STATES",
     "OUTCOMES",
     "TEAM_WAKE",
@@ -467,6 +469,12 @@ EVENT_ITEM_READY: Final = "board.item_ready"
 EVENT_LEASE_ENDING: Final = "board.lease_ending"
 EVENT_ITEM_FINISHED: Final = "board.item_finished"
 EVENT_ITEM_BLOCKED: Final = "board.item_blocked"
+#: What a person is told, once, of a wake-up that came while its member, an
+#: agent the platform runs, was not running: it is lost, and starts no agent.
+EVENT_WAKE_LOST: Final = "team.wake_lost"
+#: What an item's creator is told, once, of an item its assignee was told
+#: of and did not take within `BOARD_LEASE_S`: it is ready for any member.
+EVENT_ITEM_RELEASED: Final = "board.item_released"
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_MESSAGE,
     EVENT_MEMBER_STATUS,
@@ -476,6 +484,8 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_LEASE_ENDING,
     EVENT_ITEM_FINISHED,
     EVENT_ITEM_BLOCKED,
+    EVENT_WAKE_LOST,
+    EVENT_ITEM_RELEASED,
 )
 #: The events a session's log keeps at most: a member whose cursor is older
 #: is told its read is ``truncated``, and repairs with ``team_read``.
@@ -617,6 +627,9 @@ class SessionInvite(TypedDict):
     uid: str
     #: The session, ``<AGENT_ULID>:<SESSION_ULID>``.
     session: str
+    #: The session's mode. In session mode the invite is the consent of
+    #: whoever may share the session that the agent reads the whole of it.
+    mode: Mode
     sponsor: Sponsor
     client: Client
     #: The attached agent it stands for, ``""`` until a machine is approved.

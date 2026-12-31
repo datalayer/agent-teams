@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+import json
+
+import yaml
+
 from agent_teams.mentions.contract import BOARD_TOOLS, GUIDE_PROMPT, SKILL_URI, TEAM_TOOLS
 from agent_teams.mentions.guide import (
     GUIDE,
@@ -23,8 +27,20 @@ def test_the_three_forms_say_the_same_guide() -> None:
     assert prompt == {"name": "team_guide", "description": SKILL_DESCRIPTION, "text": GUIDE}
     assert prompt["name"] == GUIDE_PROMPT
     skill = skill_md()
-    assert skill.startswith(f"---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n")
-    assert skill.endswith(GUIDE) and SKILL_URI == "skill://team/SKILL.md"
+    assert skill.startswith(f"---\nname: {SKILL_NAME}\ndescription: ")
+    assert skill.endswith(f"\n---\n\n{GUIDE}") and SKILL_URI == "skill://team/SKILL.md"
+
+
+def test_the_skill_s_front_matter_is_yaml_that_reads_back() -> None:
+    opened, front, body = skill_md().split("---\n", 2)
+    assert opened == "" and body == f"\n{GUIDE}"
+    # The description holds colons: a plain scalar would not parse.
+    assert ": " in SKILL_DESCRIPTION
+    assert yaml.safe_load(front) == {"name": SKILL_NAME, "description": SKILL_DESCRIPTION}
+    # Whatever the description says, it reads back as it was written.
+    for said in ('He said "go": now', "a: b # c", "- not a list", "tab\there", "é ü 中"):
+        written = json.dumps(said, ensure_ascii=False)
+        assert yaml.safe_load(f"description: {written}") == {"description": said}
 
 
 def test_the_guide_names_every_tool() -> None:
@@ -70,6 +86,9 @@ def test_the_guide_says_what_holds() -> None:
         "your late `board_finish` is refused",
         "is a hop of that person's chain",
         "in session mode you assign none to another agent",
+        "Take it within 30 minutes: after that it is released, ready for any member",
+        "A wake-up starts no agent",
+        "its turn waits for the turn that is running",
     ):
         assert words in flat, words
 

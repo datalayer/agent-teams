@@ -31,6 +31,13 @@ A member that is woken needs rules a chat does not:
 6. **A native agent that is away is not woken.** The wake-up waits
    (`WakeUp.missed`) and is handed over once at the agent's next wait, its
    latest occurrence only.
+7. **A wake-up starts no agent.** When it comes while its member, an agent
+   the platform runs, is not running, the occurrence is lost and the
+   person it belongs to is told once (`contract.EVENT_WAKE_LOST`,
+   `WakeUp.lost`). A repeating one keeps its next occurrence.
+8. **In session mode its turn takes its place in the session's order**,
+   like any other turn (`store.TeamStore.claim`): it never runs beside a
+   turn that is running.
 
 The schedule itself is carried by the platform's scheduler, given as a
 `TeamScheduler`. What is decided here is pure: a schedule read from what a
@@ -39,9 +46,12 @@ that is due does (`fire`).
 
 **Speed.** The next occurrence of a delay or of an interval is arithmetic;
 a cron rule's is found by walking months and days that match, never
-minutes. A limit is one keyed read of a member's pending wake-ups, ten at
-most. A tick asks the scheduler for what is due before now, with a limit
-(`TeamScheduler.due_before`): no tick reads every wake-up.
+minutes. The two limits are one bounded read of a session's pending
+wake-ups, `WAKE_SESSION_PENDING` at most (`TeamScheduler.pending`). A tick
+asks the scheduler for what is due before now, with a limit
+(`TeamScheduler.due_before`): no tick reads every wake-up. A wait asks
+nothing of the scheduler unless something may wait for its member, and
+then reads the wake-ups it missed alone (`TeamScheduler.missed`).
 """
 
 from __future__ import annotations
@@ -218,6 +228,11 @@ class WakeUp(BaseModel):
         For a native agent that was away when it came: the time its latest
         occurrence was due, handed over once at the agent's next wait; 0
         otherwise.
+    lost : float
+        For an agent the platform runs that was not running when it came:
+        the time the occurrence its person was told lost was due; 0 once an
+        occurrence woke its member. The person is told once, not once per
+        occurrence lost.
     ends : float
         A repeating one: when it ends unless a person renews it; 0 for one
         that comes once.
@@ -236,6 +251,7 @@ class WakeUp(BaseModel):
     schedule: Schedule
     due: float
     missed: float = 0.0
+    lost: float = 0.0
     ends: float = 0.0
     created: float = 0.0
 
@@ -601,16 +617,24 @@ class TeamScheduler(Protocol):
         """Say a wake-up, by its id."""
         ...
 
-    def pending(self, address: str, member: str) -> Awaitable[List[WakeUp]]:
-        """Say the wake-ups a member holds in a session, soonest first: one keyed read."""
+    def pending(self, address: str, member: str = "", *, limit: int) -> Awaitable[List[WakeUp]]:
+        """Say the wake-ups a session holds, soonest first, ``limit`` at most: one bounded read.
+
+        Those of every member of the session when ``member`` is ``""``:
+        what a person lists, what the session's card shows and what the
+        two limits are counted on. Those of one member when it is named.
+        A wake-up kept for a member that was away (``missed``) is among
+        them: it holds its place until it is handed over.
+        """
         ...
 
-    def count(self, address: str) -> Awaitable[int]:
-        """Say how many wake-ups a session holds: a count kept, never a scan."""
-        ...
+    def missed(self, address: str, member: str) -> Awaitable[List[WakeUp]]:
+        """Say the wake-ups kept for a member that was away: those with ``missed`` set.
 
-    def in_session(self, address: str, limit: int) -> Awaitable[List[WakeUp]]:
-        """Say the wake-ups of a session, soonest first, ``limit`` at most: what a person lists."""
+        One keyed read, `WAKE_PENDING` at most. Asked at a member's wait
+        only when something may wait for it: never on a wait of a member
+        that was present.
+        """
         ...
 
     def end(self, wake_id: str) -> Awaitable[bool]:
@@ -675,9 +699,30 @@ class MemoryScheduler:
         """
         return self._held.get(wake_id)
 
-    async def pending(self, address: str, member: str) -> List[WakeUp]:
+    async def pending(self, address: str, member: str = "", *, limit: int) -> List[WakeUp]:
         """
-        Say the wake-ups a member holds in a session.
+        Say the wake-ups a session holds.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        member : str
+            Only those of this member; those of every member when ``""``.
+        limit : int
+            How many at most.
+
+        Returns
+        -------
+        list of WakeUp
+            Soonest first.
+        """
+        ids = self._of.get((address, member), {}) if member else self._in.get(address, {})
+        return sorted((self._held[wake_id] for wake_id in ids), key=lambda wake: wake.due)[:limit]
+
+    async def missed(self, address: str, member: str) -> List[WakeUp]:
+        """
+        Say the wake-ups kept for a member that was away.
 
         Parameters
         ----------
@@ -689,45 +734,10 @@ class MemoryScheduler:
         Returns
         -------
         list of WakeUp
-            Soonest first.
+            Those with ``missed`` set.
         """
-        held = [self._held[wake_id] for wake_id in self._of.get((address, member), {})]
-        return sorted(held, key=lambda wake: wake.due)
-
-    async def count(self, address: str) -> int:
-        """
-        Say how many wake-ups a session holds.
-
-        Parameters
-        ----------
-        address : str
-            The session.
-
-        Returns
-        -------
-        int
-            How many.
-        """
-        return len(self._in.get(address, {}))
-
-    async def in_session(self, address: str, limit: int) -> List[WakeUp]:
-        """
-        Say the wake-ups of a session.
-
-        Parameters
-        ----------
-        address : str
-            The session.
-        limit : int
-            How many at most.
-
-        Returns
-        -------
-        list of WakeUp
-            Soonest first.
-        """
-        held = [self._held[wake_id] for wake_id in self._in.get(address, {})]
-        return sorted(held, key=lambda wake: wake.due)[:limit]
+        held = (self._held[wake_id] for wake_id in self._of.get((address, member), {}))
+        return [wake for wake in held if wake.missed]
 
     async def end(self, wake_id: str) -> bool:
         """

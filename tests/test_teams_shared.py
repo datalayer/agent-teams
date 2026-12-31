@@ -126,6 +126,7 @@ def _invite(**changes: Any) -> dict[str, Any]:
         "agent_uid": A,
         "approved": True,
         "key": {},
+        "mode": "session",
         "invited_by_uid": "ada",
         "expires": "2027-06-01T00:00:00Z",
         "revoked": False,
@@ -249,7 +250,7 @@ async def test_the_summary_is_written_once_and_every_member_reads_the_same() -> 
     assert summary_due(tail)
     calls: list[int] = []
 
-    async def summarise(held: Optional[Summary], turns: Sequence[Turn]) -> str:
+    async def summarise(address: str, held: Optional[Summary], turns: Sequence[Turn]) -> str:
         calls.append(len(turns))
         return f"{len(turns)} messages about x."
 
@@ -269,7 +270,7 @@ async def test_two_folds_at_once_write_one_summary() -> None:
     store = MemoryStore()
     await _filled(store, 40)
 
-    async def summarise(held: Optional[Summary], turns: Sequence[Turn]) -> str:
+    async def summarise(address: str, held: Optional[Summary], turns: Sequence[Turn]) -> str:
         # Another fold writes while this one is at its model.
         await store.set_summary(
             S, Summary(upto=turns[-1].seq, text="first", tokens=2), was=0, folded_tokens=0

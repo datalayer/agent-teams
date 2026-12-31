@@ -10,6 +10,7 @@ The clock is given: nothing sleeps but the waits a test opens on purpose.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
@@ -166,6 +167,7 @@ def invite(session: str = S, **changes: Any) -> Dict[str, Any]:
     said = {
         "uid": "i1",
         "session": session,
+        "mode": "session" if session == S2 else "team",
         "sponsor": {"uid": "ann", "name": "Ann"},
         "client": "claude-code",
         "agent_uid": N,
@@ -199,6 +201,29 @@ def native(session: str = S, **how: Any) -> Caller:
 @pytest.fixture
 def world() -> World:
     return World()
+
+
+class Counted:
+    """A part a server gives, with every call of it counted by its name."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.calls: List[str] = []
+        #: Who each read of a session, its members or one member was for.
+        self.readers: List[Tuple[str, Any]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        found = getattr(self.inner, name)
+        if not callable(found):
+            return found
+
+        def counted(*given: Any, **named: Any) -> Any:
+            self.calls.append(name)
+            if name in ("session", "members", "member"):
+                self.readers.append((name, given[-1]))
+            return found(*given, **named)
+
+        return counted
 
 
 async def refused(awaited: Any) -> TeamRefused:
@@ -249,7 +274,7 @@ async def test_a_message_delivered_twice_runs_one_turn(world: World) -> None:
 async def test_a_message_to_an_agent_that_is_not_running_is_refused_never_held(
     world: World,
 ) -> None:
-    held = await world.store.member(S, R)
+    held = await world.store.member(S, R, None)
     assert held is not None
     world.store.add_member(S, held.model_copy(update={"running": False}))
     said = await tools.person_said(world.team, person(), S, "@researcher go", "m1")
@@ -625,7 +650,7 @@ async def test_a_status_is_kept_and_published(world: World) -> None:
 async def test_a_native_agent_joins_under_its_invite_and_is_named_apart(world: World) -> None:
     joined = await tools.team_join(world.team, native(member=False), JoinIn(session=S))
     assert (joined.mode, joined.agent_uid, joined.mention) == ("team", N, "@claude-code")
-    held = await world.store.member(S, N)
+    held = await world.store.member(S, N, None)
     assert (
         held is not None
         and held.reach == "attached"
@@ -674,7 +699,7 @@ async def test_a_sign_in_alone_never_lets_a_native_agent_into_a_session(world: W
     why = await refused(tools.team_join(world.team, native(invite=None), JoinIn(session=S)))
     assert why.sentence == shared.NOT_INVITED.format(client="claude-code")
     assert "ask whoever may share" in why.sentence
-    assert await world.store.member(S, N) is None
+    assert await world.store.member(S, N, None) is None
 
 
 async def test_an_agent_the_platform_runs_never_joins_by_the_tool(world: World) -> None:
@@ -689,7 +714,7 @@ async def test_an_agent_the_platform_runs_never_joins_by_the_tool(world: World) 
 async def test_leaving_ends_the_membership_and_the_invite_stands(world: World) -> None:
     await tools.team_join(world.team, native(member=False), JoinIn(session=S))
     assert (await tools.team_leave(world.team, native(), LeaveIn(session=S))).session == S
-    assert await world.store.member(S, N) is None
+    assert await world.store.member(S, N, None) is None
     said = await tools.person_said(world.team, person(), S, "@claude-code hello", "m1")
     # No member is typed so any more: the name is text, and the own agent answers.
     assert [uid for _, uid in world.deliverer.delivered] == [OWN] and said.refusals == []
@@ -907,7 +932,7 @@ async def test_a_member_reads_the_whole_the_first_time_then_since_its_last_turn(
 async def test_nobody_named_while_the_first_member_is_not_running_tells_the_person(
     world: World,
 ) -> None:
-    held = await world.store.member(S2, OWN)
+    held = await world.store.member(S2, OWN, None)
     assert held is not None
     world.store.add_member(S2, held.model_copy(update={"running": False}))
     said = await tools.person_said(world.team, person(), S2, "Anybody?", "m1")
@@ -935,7 +960,7 @@ async def test_a_member_that_cannot_answer_in_its_turn_is_refused_and_the_next_r
     world: World,
 ) -> None:
     await tools.person_said(world.team, person(), S2, "@writer @researcher @assistant: go", "m1")
-    held = await world.store.member(S2, R)
+    held = await world.store.member(S2, R, None)
     assert held is not None
     world.store.add_member(S2, held.model_copy(update={"running": False}))
     await tools.team_reply(
@@ -954,7 +979,9 @@ async def test_a_long_history_is_read_as_one_summary_and_the_recent_messages(
 ) -> None:
     summaries: List[int] = []
 
-    async def summarise(held: Optional[Summary], turns: Sequence[Turn]) -> str:
+    async def summarise(address: str, held: Optional[Summary], turns: Sequence[Turn]) -> str:
+        # The summariser is told the session: it is written beside a call, for no caller.
+        assert address == S2
         summaries.append(len(turns))
         return "What was decided before."
 
@@ -1046,3 +1073,236 @@ async def test_a_call_refused_on_its_scope_its_caller_or_its_invite_reads_nothin
         await refused(call)
     # Presence and status are read from memory: nothing is asked of the store.
     await tools.team_status(team, agent(R), StatusIn(session=S, status="working"))
+
+
+# --- session mode: one turn at a time -----------------------------------------------------------
+
+
+def _started(world: World) -> List[str]:
+    return [uid for _, uid in world.deliverer.delivered]
+
+
+async def _answer(world: World, uid: str, message: str, text: str = "Mine.") -> None:
+    await tools.team_reply(
+        world.team,
+        agent(uid),
+        ReplyIn(session=S2, request_id=turn_key(S2, message, uid), text=text),
+    )
+
+
+async def test_in_session_mode_no_turn_runs_beside_a_running_one(world: World) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    assert _started(world) == [W]
+    # Another person writes while the writer's turn runs: the turn waits in line.
+    said = await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    assert said.refusals == [] and [request.state for request in said.requests] == ["delivered"]
+    assert _started(world) == [W]
+    request_id = turn_key(S2, "m2", R)
+    held = await world.store.request(request_id)
+    assert held is not None and held.in_line
+    # Its member works on nothing yet, and is told it waits its turn.
+    assert await world.store.open_request(S2, R) is None
+    told = [event for event in world.deliverer.events if event.to == R]
+    assert [(event.type, event.data["state"], event.data["in_line"]) for event in told] == [
+        ("team.message", "delivered", True)
+    ]
+    status = await tools.team_request_status(
+        world.team, person("bob"), RequestStatusIn(session=S2, request_id=request_id)
+    )
+    assert (status.state, status.task) == ("delivered", "working")
+    # The turn before it ends: it has the place, and its time runs from then.
+    world.clock.at += 300
+    await _answer(world, W, "m1")
+    assert _started(world) == [W, R]
+    started = await world.store.request(request_id)
+    assert started is not None and not started.in_line and started.state == "read"
+    assert started.deadline == world.clock.at + MENTION_DEADLINE_S
+    assert await world.store.open_request(S2, R) == started
+    # It ends in its turn: nothing waits, and the next message runs at once.
+    await _answer(world, R, "m2")
+    await tools.person_said(world.team, person("bob"), S2, "@assistant thanks", "m3")
+    assert _started(world) == [W, R, OWN]
+
+
+async def test_the_member_named_next_runs_before_the_turns_in_line(world: World) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer then @researcher", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@assistant and you", "m2")
+    assert _started(world) == [W]
+    # The researcher answers the same message after the writer: before what came later.
+    await _answer(world, W, "m1")
+    assert _started(world) == [W, R]
+    await _answer(world, R, "m1")
+    assert _started(world) == [W, R, OWN]
+    turns = await world.store.turns_after(S2, 0, 10)
+    assert [turn.text for turn in turns] == [
+        "@writer then @researcher",
+        "@assistant and you",
+        "Mine.",
+        "Mine.",
+    ]
+
+
+async def test_a_turn_in_line_is_not_closed_and_a_turn_past_its_time_gives_its_place(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    world.clock.at += MENTION_DEADLINE_S + 1
+    # The deadline it was claimed with says nothing of a turn that has not started.
+    await tools.overdue(world.team, turn_key(S2, "m2", R))
+    assert not await tools.turn_ending(world.team, turn_key(S2, "m2", R))
+    assert world.deliverer.refusals == [] and _started(world) == [W]
+    # The writer did not answer in time: its sender is told, and the place is the next turn's.
+    await tools.overdue(world.team, turn_key(S2, "m1", W))
+    assert world.deliverer.refusals == [(S2, person().key, "@writer did not answer in time.")]
+    assert _started(world) == [W, R]
+    started = await world.store.request(turn_key(S2, "m2", R))
+    assert started is not None and started.deadline == world.clock.at + MENTION_DEADLINE_S
+
+
+async def test_a_turn_whose_member_cannot_answer_when_it_comes_is_refused_and_the_next_runs(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    await tools.person_said(world.team, person("cy"), S2, "@assistant and you", "m3")
+    held = await world.store.member(S2, R, None)
+    assert held is not None
+    world.store.add_member(S2, held.model_copy(update={"running": False}))
+    await _answer(world, W, "m1")
+    refused_one = await world.store.request(turn_key(S2, "m2", R))
+    assert refused_one is not None and refused_one.state == "refused"
+    assert world.deliverer.refusals == [
+        (S2, person("bob").key, "@researcher is not running: it was not run.")
+    ]
+    assert _started(world) == [W, OWN]
+
+
+async def test_a_message_cancelled_in_line_never_runs(world: World) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    cancelled = await tools.cancel(world.team, person("bob"), turn_key(S2, "m2", R))
+    assert (cancelled.state, cancelled.task) == ("refused", "cancelled")
+    await _answer(world, W, "m1")
+    assert _started(world) == [W]
+
+
+async def test_three_turns_wait_in_line_for_one_member_at_most(world: World) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m0")
+    for n in range(1, QUEUED_MENTIONS + 1):
+        said = await tools.person_said(world.team, person("bob"), S2, "@researcher go", f"m{n}")
+        assert said.refusals == []
+    said = await tools.person_said(world.team, person("bob"), S2, "@researcher go", "m9")
+    assert said.requests == [] and "3 messages waiting" in said.refusals[0]
+
+
+async def test_a_native_agent_is_handed_a_turn_in_line_only_when_its_turn_comes(
+    world: World,
+) -> None:
+    caller = await _joined(world, S2)
+    assert (
+        await tools.team_wait(world.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    said = await tools.person_said(world.team, person("bob"), S2, "@claude-code look", "m2")
+    assert [request.state for request in said.requests] == ["delivered"]
+    assert (
+        await tools.team_wait(world.team, caller, WaitIn(session=S2, seconds=0))
+    ).message is None
+    await _answer(world, W, "m1")
+    out = await tools.team_wait(world.team, caller, WaitIn(session=S2, seconds=0))
+    assert out.message is not None and out.message.request_id == turn_key(S2, "m2", N)
+    assert out.message.answer_within_s == MENTION_DEADLINE_S
+
+
+async def test_a_line_whose_turn_ended_with_nobody_to_pass_it_on_moves_at_the_next_claim(
+    world: World,
+) -> None:
+    await tools.person_said(world.team, person(), S2, "@writer go", "m1")
+    await tools.person_said(world.team, person("bob"), S2, "@researcher check", "m2")
+    # The writer's turn ends with nothing run after it: a stop between the two.
+    await world.store.mark(turn_key(S2, "m1", W), state="answered", answer="Mine.")
+    assert _started(world) == [W]
+    said = await tools.person_said(world.team, person("cy"), S2, "@assistant and you", "m3")
+    # Nobody goes before a turn in line: the researcher runs, the newcomer waits behind it.
+    assert [request.state for request in said.requests] == ["delivered"]
+    assert _started(world) == [W, R]
+    await _answer(world, R, "m2")
+    assert _started(world) == [W, R, OWN]
+
+
+async def test_in_team_mode_turns_run_side_by_side_and_nothing_waits_in_line(world: World) -> None:
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    await tools.person_said(team, person(), S, "@writer go", "m1")
+    await tools.person_said(team, person("bob"), S, "@researcher go", "m2")
+    assert _started(world) == [W, R]
+    await tools.team_reply(
+        team, agent(W), ReplyIn(session=S, request_id=turn_key(S, "m1", W), text="Mine.")
+    )
+    assert "turn_after" not in store.calls
+
+
+# --- what a call costs, and who it reads for ----------------------------------------------------
+
+
+async def test_the_common_paths_cost_a_counted_number_of_store_calls(world: World) -> None:
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    # Team mode. A person's message: the session and its members side by side, one
+    # claim, the event logged.
+    await tools.person_said(team, person(), S, "@researcher go", "m1")
+    assert sorted(store.calls) == ["claim", "log_event", "members", "session"]
+    store.calls.clear()
+    # Its answer: the message read, one write, the session.
+    await tools.team_reply(
+        team, agent(R), ReplyIn(session=S, request_id=turn_key(S, "m1", R), text="Mine.")
+    )
+    assert sorted(store.calls) == ["mark", "request", "session"]
+    store.calls.clear()
+    # Session mode. A message that names nobody: the session, its first member, the turn
+    # written, one claim that gives it its place, the event logged.
+    await tools.person_said(team, person(), S2, "go", "m2")
+    assert sorted(store.calls) == ["append_turn", "claim", "log_event", "member", "session"]
+    store.calls.clear()
+    # Its answer: the same as in team mode, the turn written, and one ask for the turn in line.
+    await tools.team_reply(
+        team, agent(OWN), ReplyIn(session=S2, request_id=turn_key(S2, "m2", OWN), text="Mine.")
+    )
+    assert sorted(store.calls) == ["append_turn", "mark", "request", "session", "turn_after"]
+
+
+async def test_the_wait_of_a_member_that_was_present_is_one_call_of_the_store(
+    world: World,
+) -> None:
+    caller = await _joined(world)
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    for _ in range(3):
+        assert (await tools.team_wait(team, caller, WaitIn(session=S, seconds=0))).message is None
+    assert store.calls == ["wait_for"] * 3
+    store.calls.clear()
+    # A message handed costs one read more: the session it is quoted for.
+    await tools.person_said(world.team, person(), S, "@claude-code look", "m1")
+    assert (await tools.team_wait(team, caller, WaitIn(session=S, seconds=0))).message is not None
+    assert store.calls == ["wait_for", "session"]
+
+
+async def test_a_session_and_its_members_are_read_for_the_caller_of_the_call(world: World) -> None:
+    store = Counted(world.store)
+    team = dataclasses.replace(world.team, store=store)
+    ann = person()
+    await tools.person_said(team, ann, S, "@researcher go", "m1")
+    assert [name for name, _ in store.readers] == ["session", "members"]
+    assert all(reader is ann for _, reader in store.readers)
+    store.readers.clear()
+    # An agent's ask: the session, the member it names and the members, for that agent.
+    researcher = agent(R)
+    await tools.team_send(team, researcher, SendIn(session=S, to="@writer", text="Help."))
+    assert {name for name, _ in store.readers} == {"session", "members"}
+    assert all(reader is researcher for _, reader in store.readers)
+    store.readers.clear()
+    # What the platform does itself is read for nobody: a deadline is no call.
+    world.clock.at += MENTION_DEADLINE_S + 1
+    await tools.overdue(team, turn_key(S, "m1", R))
+    assert sorted(store.readers, key=lambda read: read[0]) == [("member", None), ("session", None)]

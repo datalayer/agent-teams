@@ -126,6 +126,8 @@ describe('the team tools', () => {
       'board.lease_ending',
       'board.item_finished',
       'board.item_blocked',
+      'team.wake_lost',
+      'board.item_released',
     ]);
     assert.deepEqual(REQUEST_STATES, ['delivered', 'read', 'answered', 'refused']);
     assert.deepEqual(MEMBER_STATUSES, ['working', 'idle', 'blocked']);

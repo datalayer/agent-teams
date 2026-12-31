@@ -145,6 +145,10 @@ export const EVENT_ITEM_READY = 'board.item_ready';
 export const EVENT_LEASE_ENDING = 'board.lease_ending';
 export const EVENT_ITEM_FINISHED = 'board.item_finished';
 export const EVENT_ITEM_BLOCKED = 'board.item_blocked';
+/** What a person is told, once, of a wake-up that came while its member, an agent the platform runs, was not running: it is lost, and starts no agent. */
+export const EVENT_WAKE_LOST = 'team.wake_lost';
+/** What an item's creator is told, once, of an item its assignee was told of and did not take within `BOARD_LEASE_S`: it is ready for any member. */
+export const EVENT_ITEM_RELEASED = 'board.item_released';
 export type TeamEventType =
   | 'team.message'
   | 'team.member_status'
@@ -153,7 +157,9 @@ export type TeamEventType =
   | 'board.item_ready'
   | 'board.lease_ending'
   | 'board.item_finished'
-  | 'board.item_blocked';
+  | 'board.item_blocked'
+  | 'team.wake_lost'
+  | 'board.item_released';
 export const EVENT_TYPES: readonly TeamEventType[] = [
   EVENT_MESSAGE,
   EVENT_MEMBER_STATUS,
@@ -163,6 +169,8 @@ export const EVENT_TYPES: readonly TeamEventType[] = [
   EVENT_LEASE_ENDING,
   EVENT_ITEM_FINISHED,
   EVENT_ITEM_BLOCKED,
+  EVENT_WAKE_LOST,
+  EVENT_ITEM_RELEASED,
 ];
 /** The events a session's log holds at most: a member whose cursor is older is told `truncated`, and repairs with `team_read`. */
 export const EVENT_LOG_ROWS = 1000;

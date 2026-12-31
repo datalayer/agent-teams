@@ -85,6 +85,7 @@ A server calls these at the times of a lease:
 | --- | --- |
 | `board.lease_ending(team, item_id)` | 5 minutes before a lease's end: the holder is told |
 | `board.lease_lapsed(team, item_id)` | At a lease's end: the item is given back |
+| `board.not_taken(team, item_id)` | 30 minutes after an item was told to its assignee (`Item.take_by`): an item not taken is released |
 | `board.item_waiting(team, item_id, waits_for)`, `board.item_resumed(team, item_id)` | The holder's turn stops on a person's approval, and goes on |
 | `board.expire_done(team, session)` | Now and then: the items done more than 30 days ago are dropped |
 
@@ -99,6 +100,14 @@ a model call to learn it was for somebody else.
 | `board.lease_ending` | The holder |
 | `board.item_finished` | The item's creator. An item that waited for it and waits for nothing else becomes `ready`, and its assignee is told that |
 | `board.item_blocked` | The creator of an item, when what the item waited for was cancelled |
+| `board.item_released` | The creator of an item its assignee was told of and did not take in time |
+
+**An item told and not taken is released.** An assignee that was told of a
+ready item has 30 minutes (`BOARD_LEASE_S`) to take it. Past that the item
+has no assignee any more: it is `ready` for any member, the one it was
+assigned to included, and the member or the person that added it is told
+once. An item that waits to be handed to a native agent that is away was
+told to nobody: its time starts when it is handed over.
 
 A member is never told of its own act: an item it assigns to itself, or
 the end of an item it made and ended itself.
@@ -126,7 +135,8 @@ A board is a second way to ask an agent, so it has the first one's limits.
 4. A wake-up's turn takes, updates and finishes its member's own items. It
    adds none and assigns none to another agent.
 5. In session mode, the assignees of items that become ready together run
-   one after the other, as named agents do.
+   one after the other, as named agents do, and a ready item's turn takes
+   its place in the session's order: it never runs beside a running turn.
 6. 200 open items a session. A done item stays 30 days.
 7. A native agent takes and finishes items under its invite, asked at each
    call, as it reads and writes messages.

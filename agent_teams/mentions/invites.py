@@ -610,7 +610,10 @@ def client_configs(address: str, client: str, program: str = "agent") -> Dict[st
     dict
         By title, the text to paste: the Claude Code command and its channel
         start, the Codex ``config.toml`` block, the VS Code ``mcp.json``
-        entry; the client's own first.
+        entry, the OpenCode ``opencode.json`` entry (a local server under
+        ``mcp.servers``, its command and arguments in one list) and the
+        Cursor ``mcp.json`` entry (under ``mcpServers``); the client's own
+        first.
     """
     claude = (
         f"claude mcp add --scope user --transport stdio {SERVER_NAME} -- "
@@ -636,11 +639,44 @@ def client_configs(address: str, client: str, program: str = "agent") -> Dict[st
         },
         indent=2,
     )
+    opencode = json.dumps(
+        {
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "servers": {
+                    SERVER_NAME: {
+                        "type": "local",
+                        "command": [program, *attach_args(address, "opencode")],
+                    }
+                }
+            },
+        },
+        indent=2,
+    )
+    cursor = json.dumps(
+        {
+            "mcpServers": {
+                SERVER_NAME: {
+                    "type": "stdio",
+                    "command": program,
+                    "args": attach_args(address, "cursor"),
+                }
+            }
+        },
+        indent=2,
+    )
     configs = {
         "Claude Code": claude,
         "Codex (config.toml)": codex,
         "VS Code (.vscode/mcp.json)": vscode,
+        "OpenCode (opencode.json)": opencode,
+        "Cursor (~/.cursor/mcp.json)": cursor,
     }
-    first = {"codex": "Codex (config.toml)", "copilot": "VS Code (.vscode/mcp.json)"}
+    first = {
+        "codex": "Codex (config.toml)",
+        "copilot": "VS Code (.vscode/mcp.json)",
+        "opencode": "OpenCode (opencode.json)",
+        "cursor": "Cursor (~/.cursor/mcp.json)",
+    }
     lead = first.get(client, "Claude Code")
     return {lead: configs[lead], **{k: v for k, v in configs.items() if k != lead}}
