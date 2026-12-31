@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from agent_teams.mentions.contract import GUIDE_PROMPT, SKILL_URI, TEAM_TOOLS
+from agent_teams.mentions.contract import BOARD_TOOLS, GUIDE_PROMPT, SKILL_URI, TEAM_TOOLS
 from agent_teams.mentions.guide import (
     GUIDE,
     SKILL_DESCRIPTION,
@@ -28,7 +28,7 @@ def test_the_three_forms_say_the_same_guide() -> None:
 
 
 def test_the_guide_names_every_tool() -> None:
-    for tool in TEAM_TOOLS:
+    for tool in TEAM_TOOLS + BOARD_TOOLS:
         assert f"`{tool.name}`" in GUIDE, tool.name
 
 
@@ -52,6 +52,24 @@ def test_the_guide_says_what_holds() -> None:
         "the session asks, your sponsor's machine decides",
         "You never approve, share, rename, fork, pause or resume a session",
         "Every tool takes the session's address",
+        "Each one renews your 10 minutes, and wakes nobody",
+        "does not run while you wait for a person's approval",
+        "when 100 seconds are left (`team.turn_ending`)",
+        "Save it once you have handled what you were given",
+        "no more often than the server's answer says (5 seconds)",
+        "When the answer says `truncated`",
+        "when you see an id again, do nothing",
+        "Follow the session first, then act",
+        "You are never told of your own messages, answers or status",
+        "10 pending at most for you and 20 for the session",
+        "at most once every 5 minutes and ends after 7 days",
+        "You ask no other agent, add no item and set no wake-up",
+        "never once per occurrence you missed",
+        "An item with no assignee wakes nobody",
+        "you hold it for 30 minutes",
+        "your late `board_finish` is refused",
+        "is a hop of that person's chain",
+        "in session mode you assign none to another agent",
     ):
         assert words in flat, words
 

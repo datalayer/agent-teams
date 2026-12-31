@@ -53,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contract import (
     CLAIM_LEASE_S,
     DEFAULT_MODE,
+    EVENT_LOG_ROWS,
     MAX_POST_CHARS,
     MENTIONABLE_ROWS,
     SCOPES,
@@ -77,6 +78,7 @@ __all__ = [
     "Caller",
     "ChainState",
     "Claimed",
+    "EventsRead",
     "Member",
     "MemoryPresence",
     "MemoryStore",
@@ -87,6 +89,7 @@ __all__ = [
     "TeamPresence",
     "TeamStore",
     "task_state",
+    "told",
 ]
 
 
@@ -333,6 +336,19 @@ class Request(BaseModel):
         When it was sent, in seconds.
     deadline : float
         When its answer is due: a later answer is posted with a notice.
+        Renewed by each progress post; it does not run while ``waits_for``
+        names somebody.
+    left : float
+        While the member waits for somebody's answer: the seconds its turn
+        had left when it stopped, given back when it goes on.
+    warned : float
+        The deadline its member was told the end of
+        (`contract.EVENT_TURN_ENDING`), so it is told once per deadline.
+    progress : int
+        The progress posts its member made before its answer.
+    person : str
+        For a message that no person or agent sent (an item of the board
+        that is ready): the person its turn runs for; ``""`` otherwise.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -356,6 +372,10 @@ class Request(BaseModel):
     cancelled: bool = False
     created: float = 0.0
     deadline: float = 0.0
+    left: float = 0.0
+    warned: float = 0.0
+    progress: int = 0
+    person: str = ""
 
 
 def task_state(request: Request) -> TaskState:
@@ -387,25 +407,96 @@ class TeamEvent(BaseModel):
     """
     An event the server publishes to the members that follow it.
 
+    Delivery is at least once: an event told again keeps its ``id`` and its
+    ``cursor``, and a member that sees an id again does nothing.
+
     Attributes
     ----------
     type : str
-        `contract.EVENT_MESSAGE` or `contract.EVENT_MEMBER_STATUS`.
+        One of `contract.EVENT_TYPES`.
     session : str
         The session it happened in.
+    id : str
+        What names it, the same each time it is told: made from what it is
+        about (a message's request id, a wake-up and the time it was due).
+    cursor : int
+        Its place in the session's log, given by the store: a member saves
+        it once it handled the event, and resumes from it. 0 before it is
+        logged.
     to : str
-        The ULID of the one member it is for, ``""`` for every member.
+        The ULID of the one member it is for; ``""`` for every member, or
+        for a person (``person``).
+    person : str
+        The person it is for, ``""`` for none: an app shows it, no agent
+        is told.
+    by : str
+        The ULID of the agent whose act it tells, ``""`` for a person's or
+        the platform's: that agent is never told of it (`told`).
     data : dict
-        What it says: a message's request id, or a member and its status.
-        Never a message's text: a member reads it with a tool.
+        What it says: a message's request id, a member and its status, an
+        item's id. Never the text of a message or of an item: a member
+        reads it with a tool. A wake-up carries the note its member wrote
+        for itself.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    type: Literal["team.message", "team.member_status"]
+    type: Literal[
+        "team.message",
+        "team.member_status",
+        "team.wake",
+        "team.turn_ending",
+        "board.item_ready",
+        "board.lease_ending",
+        "board.item_finished",
+        "board.item_blocked",
+    ]
     session: str
+    id: str = Field(min_length=1)
+    cursor: int = 0
     to: str = ""
+    person: str = ""
+    by: str = ""
     data: Dict[str, Any] = Field(default_factory=dict)
+
+
+def told(event: TeamEvent, agent_uid: str) -> bool:
+    """
+    Say whether a member is told of an event.
+
+    A member is never told of its own acts (its messages, its answers, its
+    status, the items it changed), of an event for another member, or of
+    one for a person.
+
+    Parameters
+    ----------
+    event : TeamEvent
+        The event.
+    agent_uid : str
+        The member.
+
+    Returns
+    -------
+    bool
+        True for an event the member follows.
+    """
+    if event.by and event.by == agent_uid:
+        return False
+    if event.to:
+        return event.to == agent_uid
+    return not event.person
+
+
+class EventsRead(NamedTuple):
+    """What a read of a session's events after a member's cursor answers."""
+
+    #: The events the member is told, oldest first.
+    events: List[TeamEvent]
+    #: The cursor of the next read: what the member saves.
+    cursor: int
+    #: Whether events between the member's cursor and the first it is given
+    #: are gone from the log: it reads what it missed with ``team_read``.
+    truncated: bool = False
 
 
 class Claimed(NamedTuple):
@@ -510,6 +601,25 @@ class TeamStore(Protocol):
         """Say what was counted on a chain."""
         ...
 
+    def log_event(self, event: TeamEvent) -> Awaitable[TeamEvent]:
+        """Write an event in its session's log, and give it its cursor.
+
+        An event logged before (the same ``id``) is answered as it was
+        logged: nothing is written twice. The log keeps
+        `contract.EVENT_LOG_ROWS` events.
+        """
+        ...
+
+    def events_after(
+        self, address: str, agent_uid: str, after: int, limit: int
+    ) -> Awaitable[EventsRead]:
+        """Say the events a member is told (`told`) after its cursor, ``limit`` at most.
+
+        One bounded read. ``truncated`` when events between ``after`` and
+        the oldest one kept are gone.
+        """
+        ...
+
     def stop_chains(
         self, address: str, sentence: str, *, now: float, root: str = ""
     ) -> Awaitable[int]:
@@ -576,7 +686,7 @@ class TeamDeliverer(Protocol):
         ...
 
     def publish(self, event: TeamEvent) -> None:
-        """Publish an event to the members that follow it; never blocks."""
+        """Publish a logged event to the members that are told of it (`told`); never blocks."""
         ...
 
 
@@ -721,6 +831,11 @@ class MemoryStore:
         self._came: Dict[Tuple[str, str], asyncio.Event] = {}
         self._ended: Dict[str, asyncio.Event] = {}
         self._histories: Dict[str, _History] = {}
+        #: session -> its events, oldest first, their cursors in a row.
+        self._events: Dict[str, List[TeamEvent]] = {}
+        #: session -> the id of an event kept -> the event.
+        self._event_ids: Dict[str, Dict[str, TeamEvent]] = {}
+        self._cursors: Dict[str, int] = {}
 
     # --- what a server writes as sessions and members come and go ---------------------------
 
@@ -877,13 +992,9 @@ class MemoryStore:
         if request.state == "delivered" and len(queued) >= queue:
             return Claimed(request, why="full")
         if request.chain is not None:
-            chains = self._chains.setdefault(request.session, {})
-            state = chains.setdefault(request.chain.root, [0, False, now])
-            if state[1]:
-                return Claimed(request, why="stopped")
-            if state[0] >= most_turns:
-                return Claimed(request, why="turns")
-            state[0] += 1
+            why = self._count_turn(request.session, request.chain.root, now, most_turns)
+            if why:
+                return Claimed(request, why=why)
         seq = self._seq[request.session] = self._seq.get(request.session, 0) + 1
         kept = request.model_copy(update={"seq": seq})
         self._requests[kept.id] = kept
@@ -917,10 +1028,27 @@ class MemoryStore:
         """
         return self._requests.get(request_id)
 
+    def _count_turn(
+        self, address: str, root: str, now: float, most_turns: int
+    ) -> Literal["", "turns", "stopped"]:
+        """Count one agent turn of a chain, or say why it is not counted."""
+        state = self._chains.setdefault(address, {}).setdefault(root, [0, False, now])
+        if state[1]:
+            return "stopped"
+        if state[0] >= most_turns:
+            return "turns"
+        state[0] += 1
+        return ""
+
     def _working_on(self, key: Tuple[str, str], now: Optional[float]) -> Optional[Request]:
-        """The message a member works on, ``None`` once answered or past its deadline."""
+        """The message a member works on, ``None`` once answered or past its deadline.
+
+        A deadline does not run while the member waits for somebody's answer.
+        """
         held = self._requests.get(self._open.get(key, ""))
-        if held is None or held.state != "read" or (now is not None and now >= held.deadline):
+        if held is None or held.state != "read":
+            return None
+        if now is not None and not held.waits_for and now >= held.deadline:
             return None
         return held
 
@@ -1038,7 +1166,8 @@ class MemoryStore:
             Its id.
         **changes : Any
             The fields that changed (``state``, ``answer``, ``answered_by``,
-            ``refusal``, ``waits_for``, ``cancelled``).
+            ``refusal``, ``waits_for``, ``cancelled``, ``deadline``, ``left``,
+            ``warned``, ``progress``).
 
         Returns
         -------
@@ -1109,6 +1238,72 @@ class MemoryStore:
         """
         state = self._chains.get(address, {}).get(root)
         return ChainState(state[0], state[1]) if state else ChainState()
+
+    async def log_event(self, event: TeamEvent) -> TeamEvent:
+        """
+        Write an event in its session's log, and give it its cursor.
+
+        Parameters
+        ----------
+        event : TeamEvent
+            The event.
+
+        Returns
+        -------
+        TeamEvent
+            The event with its cursor: the one logged before for an id seen again.
+        """
+        ids = self._event_ids.setdefault(event.session, {})
+        known = ids.get(event.id)
+        if known is not None:
+            return known
+        cursor = self._cursors[event.session] = self._cursors.get(event.session, 0) + 1
+        logged = event.model_copy(update={"cursor": cursor})
+        log = self._events.setdefault(event.session, [])
+        log.append(logged)
+        ids[logged.id] = logged
+        if len(log) > EVENT_LOG_ROWS:
+            ids.pop(log.pop(0).id, None)
+        return logged
+
+    async def events_after(
+        self, address: str, agent_uid: str, after: int, limit: int
+    ) -> EventsRead:
+        """
+        Say the events a member is told after its cursor.
+
+        Parameters
+        ----------
+        address : str
+            The session.
+        agent_uid : str
+            The member.
+        after : int
+            Its cursor: the place of the last event it handled, 0 for none.
+        limit : int
+            How many at most.
+
+        Returns
+        -------
+        EventsRead
+            The events, the cursor of the next read, and whether events
+            between ``after`` and the oldest one kept are gone.
+        """
+        log = self._events.get(address) or []
+        head = self._cursors.get(address, 0)
+        if not log:
+            return EventsRead([], min(max(after, 0), head), after < head)
+        first = log[0].cursor
+        found: List[TeamEvent] = []
+        cursor = max(after, first - 1)
+        # A cursor is an index: the read starts where the member stopped, never at the start.
+        for event in log[max(0, after - first + 1) :]:
+            cursor = event.cursor
+            if told(event, agent_uid):
+                found.append(event)
+                if len(found) == limit:
+                    break
+        return EventsRead(found, min(cursor, head), after < first - 1)
 
     async def stop_chains(self, address: str, sentence: str, *, now: float, root: str = "") -> int:
         """

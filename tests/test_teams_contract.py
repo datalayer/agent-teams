@@ -9,20 +9,24 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from pydantic import ValidationError
 
 from agent_teams.mentions import contract
 from agent_teams.mentions.contract import (
+    BOARD_TOOLS,
     CLAIM_LEASE_S,
     DEFAULT_MODE,
     EVENT_TYPES,
+    ITEM_STATES,
     MAX_CHAIN_TURNS,
     MAX_HOPS,
     MEMBER_STATUSES,
     MENTION_DEADLINE_S,
     MODES,
+    OUTCOMES,
     REQUEST_STATES,
     SCOPE_MESSAGE,
     SCOPE_READ,
@@ -37,6 +41,7 @@ from agent_teams.mentions.contract import (
     same_account,
     tool_named,
 )
+from agent_teams.mentions.store import TeamEvent
 
 AGENT = "01JAGENT000000000000000000"
 TS = Path(__file__).resolve().parents[1] / "src" / "teamContract.ts"
@@ -74,8 +79,17 @@ def test_the_tools_their_scopes_and_the_long_ones() -> None:
         "team_send",
         "team_request_status",
         "team_reply",
+        "team_wake",
         "team_stop",
     ]
+    assert [tool.name for tool in BOARD_TOOLS] == [
+        "board_list",
+        "board_add",
+        "board_take",
+        "board_update",
+        "board_finish",
+    ]
+    assert tool_named("board_take") is BOARD_TOOLS[2]
     assert (SCOPE_READ, SCOPE_MESSAGE) == ("teams:read", "teams:message")
     assert {tool.name for tool in TEAM_TOOLS if tool.scope == SCOPE_MESSAGE} == {
         "team_join",
@@ -83,6 +97,7 @@ def test_the_tools_their_scopes_and_the_long_ones() -> None:
         "team_ask",
         "team_send",
         "team_reply",
+        "team_wake",
         "team_stop",
     }
     assert TASK_CAPABLE == ("team_wait", "team_ask")
@@ -93,7 +108,42 @@ def test_the_tools_their_scopes_and_the_long_ones() -> None:
 
 
 def test_the_events_and_the_states() -> None:
-    assert EVENT_TYPES == ("team.message", "team.member_status")
+    assert EVENT_TYPES == (
+        "team.message",
+        "team.member_status",
+        "team.wake",
+        "team.turn_ending",
+        "board.item_ready",
+        "board.lease_ending",
+        "board.item_finished",
+        "board.item_blocked",
+    )
+    assert ITEM_STATES == ("blocked", "ready", "in_progress", "done")
+    assert OUTCOMES == ("done", "released", "cancelled")
+    # Every event the store publishes is one of them.
+    assert set(get_args(TeamEvent.model_fields["type"].annotation)) == set(EVENT_TYPES)
+
+
+def test_the_bounds_of_a_turn_a_wake_up_and_the_board() -> None:
+    assert (contract.TURN_ENDING_S, contract.EVENT_POLL_S, contract.EVENT_LOG_ROWS) == (
+        100,
+        5,
+        1000,
+    )
+    assert (
+        contract.WAKE_PENDING,
+        contract.WAKE_SESSION_PENDING,
+        contract.WAKE_EVERY_S,
+        contract.WAKE_REPEAT_DAYS,
+    ) == (10, 20, 300, 7)
+    assert (
+        contract.BOARD_LEASE_S,
+        contract.BOARD_LEASE_ENDING_S,
+        contract.BOARD_OPEN_ITEMS,
+        contract.BOARD_DONE_DAYS,
+        contract.BOARD_LABELS,
+        contract.BOARD_ROWS,
+    ) == (1800, 300, 200, 30, 10, 50)
     assert REQUEST_STATES == ("delivered", "read", "answered", "refused")
     assert MEMBER_STATUSES == ("working", "idle", "blocked")
     assert TASK_STATES == ("working", "input_required", "completed", "failed", "cancelled")
@@ -184,18 +234,47 @@ def test_typescript_says_every_number_and_name_python_says() -> None:
         "EVENT_MEMBER_STATUS",
         "TEAM_JOIN",
         "TEAM_STOP",
+        "TEAM_WAKE",
+        "EVENT_WAKE",
+        "EVENT_TURN_ENDING",
+        "EVENT_ITEM_READY",
+        "EVENT_POLL_S",
+        "TURN_ENDING_S",
+        "WAKE_PENDING",
+        "WAKE_SESSION_PENDING",
+        "WAKE_EVERY_S",
+        "WAKE_REPEAT_DAYS",
+        "BOARD_LEASE_S",
+        "BOARD_LEASE_ENDING_S",
+        "BOARD_OPEN_ITEMS",
+        "BOARD_DONE_DAYS",
+        "BOARD_ROWS",
+        "BOARD_FINISH",
     ):
         assert name in said, name
 
 
 def test_typescript_says_the_same_lists_and_tools() -> None:
-    for name in ("MODES", "REQUEST_STATES", "MEMBER_STATUSES", "TASK_STATES", "CLIENTS"):
+    for name in (
+        "MODES",
+        "REQUEST_STATES",
+        "MEMBER_STATUSES",
+        "TASK_STATES",
+        "CLIENTS",
+        "ITEM_STATES",
+        "OUTCOMES",
+    ):
         assert _ts_list(name) == getattr(contract, name), name
+    events = re.search(r"export const EVENT_TYPES[^=]*= \[(.*?)\];", TS.read_text(), re.S)
+    assert events is not None
+    assert tuple(getattr(contract, name) for name in re.findall(r"\w+", events.group(1))) == (
+        EVENT_TYPES
+    )
     tools = re.findall(
         r"\{ name: (\w+), scope: '([^']+)', taskCapable: (true|false) \}", TS.read_text()
     )
     assert [(getattr(contract, name), scope, long == "true") for name, scope, long in tools] == [
-        (tool.name, tool.scope, tool.task_capable) for tool in TEAM_TOOLS
+        (tool.name, tool.scope, tool.task_capable) for tool in TEAM_TOOLS + BOARD_TOOLS
     ]
 
 
@@ -210,6 +289,11 @@ def test_the_pages_say_every_tool_and_every_bound() -> None:
     for tool in TEAM_TOOLS:
         assert f"| `{tool.name}` |" in tools_page, tool.name
         assert f"| `{tool.scope}` |" in tools_page
+    board_page = (DOCS / "the-board.mdx").read_text(encoding="utf-8")
+    for tool in BOARD_TOOLS:
+        assert f"| `{tool.name}` |" in board_page, tool.name
+    for event in EVENT_TYPES:
+        assert f"`{event}`" in tools_page, event
     for name in (
         "MAX_HOPS",
         "MAX_CHAIN_TURNS",
@@ -220,8 +304,22 @@ def test_the_pages_say_every_tool_and_every_bound() -> None:
         "SHARED_CONTEXT_TOKENS",
         "SHARED_RECENT_MESSAGES",
         "SHARED_READ_ROWS",
+        "TURN_ENDING_S",
+        "EVENT_LOG_ROWS",
+        "EVENT_POLL_S",
+        "WAKE_PENDING",
+        "WAKE_SESSION_PENDING",
+        "WAKE_EVERY_S",
+        "WAKE_REPEAT_DAYS",
+        "BOARD_LEASE_S",
+        "BOARD_LEASE_ENDING_S",
+        "BOARD_OPEN_ITEMS",
+        "BOARD_DONE_DAYS",
+        "BOARD_LABELS",
+        "BOARD_BLOCKED_BY",
+        "BOARD_ROWS",
     ):
         assert f"| `{name}` | {getattr(contract, name)} |" in modes_page, name
-    for page in (tools_page, modes_page):
+    for page in (tools_page, modes_page, board_page):
         low = page.lower()
         assert "nexus" not in low and "coding agent" not in low

@@ -24,6 +24,7 @@ or raises `TeamRefused`: one sentence, for the caller alone.
 | ``team_send`` | `team_send` | ``teams:message`` |
 | ``team_request_status`` | `team_request_status` | ``teams:read`` |
 | ``team_reply`` | `team_reply` | ``teams:message`` |
+| ``team_wake`` | `team_wake` | ``teams:message`` |
 | ``team_stop`` | `team_stop` | ``teams:message`` |
 
 Every tool takes the session's address (``<AGENT_ULID>:<SESSION_ULID>``):
@@ -31,8 +32,33 @@ a native agent may be a member of several sessions at once.
 
 Beside them, what a server calls itself: `person_said` when a person writes
 in a session (who answers, the chain it starts, the ordered turns of
-session mode), `cancel` for a task's cancellation and `overdue` for a
-message whose answer did not come.
+session mode), `cancel` for a task's cancellation, `follow` for the events
+after a member's cursor, `waiting` and `resumed` around a person's
+approval, `turn_ending` and `overdue` at the two times of a turn's
+deadline, `wakes_due` at each tick of the scheduler and `writes_no_more`
+when a person loses a session.
+
+**Following without missing anything.** Every event is written in its
+session's log and carries its cursor and an id that is the same each time
+it is told (`store.TeamEvent`). A member resumes from its cursor
+(`follow`); a gap is said (``truncated``), and repaired with ``team_read``,
+which is complete. A member is never told of its own messages, answers or
+status (`store.told`). A progress post is no event: it wakes nobody.
+Events are read no more often than every `EVENT_POLL_S` seconds.
+
+**A turn's time.** A member has `MENTION_DEADLINE_S` to answer. Each
+progress post renews it; it does not run while the turn waits for a
+person's approval; the member is told when `TURN_ENDING_S` are left
+(`contract.EVENT_TURN_ENDING`). Every agent posts one answer a message,
+and at most `ATTACHED_PROGRESS_POSTS` progress posts before it.
+
+**What starts a turn.** A message, the answer to one, a wake-up that is
+due (`wakes_due`) and an item of the board that is ready for its assignee
+(`mentions.board`). The last two are handed to their member as a message
+is: claimed once, with a turn's time, answered with ``team_reply``. A
+wake-up's turn holds no message of a person: it asks no other agent. For a
+native agent that is away, a wake-up and a ready item wait, and are handed
+over at its next wait.
 
 **What holds, whoever calls.** A scope is checked before anything is read.
 A native agent, an assistant or a local agent is let in by its invite,
@@ -62,20 +88,40 @@ import hashlib
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Sequence, Set, Tuple
+from datetime import datetime, timezone
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import chain as chains
 from .contract import (
+    ATTACHED_PROGRESS_POSTS,
+    BOARD_LEASE_S,
+    BOARD_ROWS,
     EVENT_MEMBER_STATUS,
     EVENT_MESSAGE,
+    EVENT_POLL_S,
+    EVENT_TURN_ENDING,
+    EVENT_WAKE,
     MAX_CHAIN_TURNS,
     MAX_MENTIONS,
     MAX_POST_CHARS,
     MENTION_DEADLINE_S,
     QUEUED_MENTIONS,
     READ_ROWS,
+    SCOPE_READ,
     SESSION_MODE,
     SHARED_READ_ROWS,
     TASK_LIFETIME_S,
@@ -92,6 +138,12 @@ from .contract import (
     TEAM_STOP,
     TEAM_WAIT,
     TEAM_WAIT_SECONDS,
+    TEAM_WAKE,
+    TURN_ENDING_S,
+    WAKE_DUE_ROWS,
+    WAKE_NOTE_CHARS,
+    WAKE_PENDING,
+    WAKE_SESSION_PENDING,
     AgentPost,
     Chain,
     Client,
@@ -100,6 +152,7 @@ from .contract import (
     Reach,
     RequestState,
     TaskState,
+    agent_author,
     agent_said_by,
     same_account,
     tool_named,
@@ -108,7 +161,7 @@ from .contract import (
 from .envelope import quoted_for_model, quoted_post, quoted_turn
 from .mentionable import mention_of
 from .names import mention_key, named_in
-from .safeguards import MENTION_ANSWERED, PersonRate, PostRefused, not_attached
+from .safeguards import MENTION_ANSWERED, PROGRESS_SPENT, PersonRate, PostRefused, not_attached
 from .shared import (
     Summarise,
     ToolLine,
@@ -132,10 +185,22 @@ from .store import (
     TeamStore,
     task_state,
 )
+from .wake import (
+    TOO_MANY,
+    TOO_MANY_A_SESSION,
+    BadSchedule,
+    TeamScheduler,
+    WakeUp,
+    fire,
+    first_due,
+    parse,
+    repeat_ends,
+)
 
 __all__ = [
     "AskIn",
     "AskOut",
+    "Followed",
     "Handed",
     "JoinIn",
     "JoinOut",
@@ -162,9 +227,14 @@ __all__ = [
     "TeamRefused",
     "WaitIn",
     "WaitOut",
+    "WakeIn",
+    "WakeLine",
+    "WakeOut",
     "cancel",
+    "follow",
     "overdue",
     "person_said",
+    "resumed",
     "team_ask",
     "team_join",
     "team_leave",
@@ -176,6 +246,11 @@ __all__ = [
     "team_status",
     "team_stop",
     "team_wait",
+    "team_wake",
+    "turn_ending",
+    "waiting",
+    "wakes_due",
+    "writes_no_more",
 ]
 
 #: Said to a caller whose token lacks the scope of the tool it calls.
@@ -225,6 +300,23 @@ OVER_THE_CAP = "@{name} was not run: one message runs at most {most} agents."
 CANCELLED = "The message was cancelled by its sender."
 #: What a message with no answer at its deadline tells its sender.
 NO_ANSWER = "@{name} did not answer in time."
+#: Said to a server that serves wake-ups with no scheduler.
+NO_SCHEDULER = "Wake-ups are not served here."
+#: Said to an agent that sets a wake-up while it answers no message of a person.
+WAKE_NEEDS_A_PERSON = (
+    "A wake-up is set while you answer a message a person started, or by a person: "
+    "it runs for them. You are answering none now."
+)
+#: Said to a person who sets a wake-up and names no member.
+WAKE_NAMES_A_MEMBER = "Name the member the wake-up is for."
+#: Said of a wake-up that is not the caller's to end or renew.
+NO_WAKE = "No such wake-up of yours in that session."
+#: Said of a wake-up with no note.
+WAKE_SAYS_WHY = "A wake-up carries a note you write for yourself: what to do when it comes."
+#: Said to an agent that renews a wake-up.
+ONLY_ITS_PERSON_RENEWS = (
+    "Only the person a repeating wake-up runs for renews it: it ends on its own otherwise."
+)
 
 
 class TeamRefused(Exception):
@@ -282,6 +374,16 @@ class Team:
         Makes the id of a message.
     spawn : callable
         Runs a coroutine beside the call that asked it (the summary).
+    scheduler : TeamScheduler or None
+        Where wake-ups are kept and found when due: the platform's
+        scheduler. With none, ``team_wake`` is refused.
+    person_writes : callable or None
+        ``(person_uid, address) -> bool``, awaited: whether a person still
+        writes in a session, read afresh. What a wake-up that is due is
+        asked before it wakes anybody.
+    board : Any
+        Where the session's board is kept (`board.BoardStore`); with none,
+        the board's tools are refused.
     """
 
     store: TeamStore
@@ -292,6 +394,9 @@ class Team:
     now: Callable[[], float] = time.time
     new_id: Callable[[], str] = field(default=lambda: uuid.uuid4().hex)
     spawn: Callable[[Coroutine[Any, Any, Any]], None] = _spawn
+    scheduler: Optional[TeamScheduler] = None
+    person_writes: Optional[Callable[[str, str], Awaitable[bool]]] = None
+    board: Any = None
 
 
 # --- the inputs and the outputs ----------------------------------------------------------------
@@ -735,10 +840,13 @@ class ReplyOut(_Out):
         The id of the post in the session.
     late : bool
         Whether it came after its deadline: it is posted with a notice.
+    answer_within_s : int
+        After a progress post: the seconds left to answer, renewed by it.
     """
 
     message_id: str
     late: bool = False
+    answer_within_s: int = 0
 
 
 class StopIn(_In):
@@ -749,7 +857,11 @@ class StopIn(_In):
     ----------
     session : str
         The session.
+    wake_ups : bool
+        Whether the wake-ups pending in the session are ended with its chains.
     """
+
+    wake_ups: bool = False
 
 
 class StopOut(_Out):
@@ -760,9 +872,122 @@ class StopOut(_Out):
     ----------
     stopped : int
         How many chains were running, and are stopped.
+    wake_ups : int
+        How many wake-ups were pending in the session, and are ended, when asked.
     """
 
     stopped: int
+    wake_ups: int = 0
+
+
+class WakeIn(_In):
+    """
+    The input of ``team_wake``.
+
+    Attributes
+    ----------
+    session : str
+        The session.
+    action : str
+        ``set``, ``list`` (the default), ``end`` or, for the person a
+        repeating wake-up runs for, ``renew``.
+    when : str
+        To set one: a delay (``in 20m``), a time with its timezone
+        (``2031-03-04T09:00+01:00``), an interval (``every 10m``) or a cron
+        rule (``0 9 * * 1-5``).
+    start : str
+        For an interval or a cron rule: the time before which it does not run.
+    end : str
+        For an interval or a cron rule: the time after which it does not run.
+    timezone : str
+        The timezone of a time written with no offset and of a cron rule
+        (``Europe/Brussels``).
+    note : str
+        To set one: what the caller writes for itself, read when it comes.
+    wake_id : str
+        To end or renew one: its id.
+    member : str
+        For a person: the member the wake-up is for, by its name or its
+        id; to list, ``""`` for every wake-up of the session.
+    """
+
+    action: Literal["set", "list", "end", "renew"] = "list"
+    when: str = Field(default="", max_length=200)
+    start: str = Field(default="", max_length=64)
+    end: str = Field(default="", max_length=64)
+    timezone: str = Field(default="", max_length=64)
+    note: str = Field(default="", max_length=WAKE_NOTE_CHARS)
+    wake_id: str = Field(default="", max_length=64)
+    member: str = Field(default="", max_length=64)
+
+
+class WakeLine(_Out):
+    """
+    One wake-up, as its member reads it.
+
+    Attributes
+    ----------
+    wake_id : str
+        Its id.
+    member : str
+        The ULID of the member it wakes.
+    when : str
+        What was said when it was set.
+    due : str
+        Its next occurrence, an ISO 8601 time in UTC; ``""`` for one that
+        came while its member was away, and waits for its next wait.
+    ends : str
+        A repeating one: when it ends unless a person renews it; ``""`` otherwise.
+    note : str
+        The note written for it.
+    """
+
+    wake_id: str
+    member: str
+    when: str
+    due: str
+    ends: str = ""
+    note: str
+
+
+class WakeOut(_Out):
+    """
+    The output of ``team_wake``.
+
+    Attributes
+    ----------
+    wake_ups : list of WakeLine
+        The wake-ups pending after the call, soonest first: the caller's
+        own; for a person, those of the member they name, or of the session.
+    ended : int
+        How many the call ended.
+    """
+
+    wake_ups: List[WakeLine]
+    ended: int = 0
+
+
+class Followed(_Out):
+    """
+    The events after a member's cursor.
+
+    Attributes
+    ----------
+    events : list of TeamEvent
+        What the member is told, oldest first: never its own acts.
+    cursor : int
+        The cursor of the next read: what the member saves once it handled these.
+    truncated : bool
+        Whether events between its cursor and the first given are gone from
+        the log: the member reads what it missed with ``team_read``.
+    poll_after_s : int
+        How long the member waits before it reads its events again.
+    """
+
+    events: List[TeamEvent]
+    cursor: int
+    truncated: bool = False
+    poll_after_s: int = EVENT_POLL_S
 
 
 class Said(_Out):
@@ -854,6 +1079,29 @@ def _away(member: Member) -> TeamRefused:
     if member.reach == "attached":
         return TeamRefused(not_attached(member.mention), "away")
     return TeamRefused(NOT_RUNNING.format(name=_typed(member)), "away")
+
+
+def _iso(at: float) -> str:
+    """A time as a member reads it: ISO 8601, in UTC."""
+    return datetime.fromtimestamp(at, timezone.utc).isoformat() if at else ""
+
+
+def _runs_for(request: Request) -> str:
+    """The person a message runs for: who started its chain, or the person who sent it."""
+    if request.chain is not None:
+        return request.chain.person
+    if request.person:
+        return request.person
+    # A wake-up's turn runs for nobody new: it sets no wake-up and adds no item.
+    kind, _, rest = request.sender.partition(":")
+    return rest.rpartition(":")[0] if kind == "person" else ""
+
+
+async def _tell(team: Team, event: TeamEvent) -> TeamEvent:
+    """Write an event in its session's log, then publish it with its cursor."""
+    logged = await team.store.log_event(event)
+    team.deliverer.publish(logged)
+    return logged
 
 
 def _by(author: Dict[str, Any]) -> str:
@@ -1045,7 +1293,18 @@ async def team_members(team: Team, caller: Caller, said: MembersIn) -> MembersOu
 
 
 def _handed(team: Team, request: Request, run_as: str, now: float) -> Handed:
-    """A message as its member is told it: quoted under its provenance header."""
+    """A message as its member is told it: quoted under its provenance header.
+
+    A wake-up is the member's own note: it is told as it was written.
+    """
+    if request.sender.startswith("wake:"):
+        return Handed(
+            request_id=request.id,
+            session=request.session,
+            by="your wake-up",
+            text=request.text,
+            answer_within_s=max(0, int(request.deadline - now)),
+        )
     post = AgentPost(
         uid=request.message_id,
         from_address=request.session,
@@ -1059,7 +1318,7 @@ def _handed(team: Team, request: Request, run_as: str, now: float) -> Handed:
         session=request.session,
         by=by,
         text=quoted_for_model(post, [], by=by, run_as=run_as, redact=team.redact),
-        answer_within_s=max(0, int(request.deadline - now)),
+        answer_within_s=max(0, int(request.left if request.waits_for else request.deadline - now)),
     )
 
 
@@ -1201,10 +1460,15 @@ async def team_status(team: Team, caller: Caller, said: StatusIn) -> StatusOut:
     _member_only(team, caller, TEAM_STATUS, address)
     me = caller.agent_uid.upper()
     team.presence.set_status(address, me, said.status)
+    # Told to every member but the one that said it. A status is what a member is
+    # doing now, read again with ``team_members``: it is not kept in the log, so it
+    # costs no write and carries no cursor.
     team.deliverer.publish(
         TeamEvent(
             type=EVENT_MEMBER_STATUS,
             session=address,
+            id=f"status:{me}:{team.new_id()}",
+            by=me,
             data={"agent_uid": me, "status": said.status},
         )
     )
@@ -1249,6 +1513,9 @@ async def team_wait(team: Team, caller: Caller, said: WaitIn, *, as_task: bool =
     guard = team.presence.guard(address, me)
     guard.wait_opened()
     try:
+        if caller.native:
+            # What waited while it was away is handed over now that it waits.
+            await _hand_what_waited(team, address, me)
         request = await team.store.wait_for(
             address, me, float(TASK_LIFETIME_S if as_task else said.seconds), now=team.now()
         )
@@ -1262,6 +1529,23 @@ async def team_wait(team: Team, caller: Caller, said: WaitIn, *, as_task: bool =
     return WaitOut(
         message=_handed(team, request, str(record.runs_as.get("handle") or ""), team.now())
     )
+
+
+async def _hand_what_waited(team: Team, address: str, me: str) -> None:
+    """Hand a native agent the wake-ups and the ready items that came while it was away.
+
+    One keyed read of its wake-ups and one bounded read of the items
+    assigned to it, side by side; nothing more when nothing waited.
+    """
+    waited: List[Awaitable[Any]] = []
+    if team.scheduler is not None:
+        waited.append(_hand_missed(team, address, me))
+    if team.board is not None:
+        from . import board as boards
+
+        waited.append(boards.hand_ready(team, address, me))
+    if waited:
+        await asyncio.gather(*waited)
 
 
 # --- a message sent ----------------------------------------------------------------------------
@@ -1294,8 +1578,17 @@ async def _deliver(
     chain: Optional[Chain],
     person: str,
     then: Sequence[str] = (),
+    kind: Any = EVENT_MESSAGE,
+    about: Optional[Dict[str, Any]] = None,
+    by: Optional[str] = None,
+    runs_for: str = "",
 ) -> Request:
-    """Send one message to one member: refused at once, or claimed once and delivered."""
+    """Send one message to one member: refused at once, or claimed once and delivered.
+
+    A wake-up and a ready item of the board are handed the same way, under
+    their own event (``kind``, ``about``): no person or agent sent them,
+    and ``runs_for`` says the person an item's turn runs for.
+    """
     now = team.now()
     if not _present(team, record.address, member, now):
         raise _away(member)
@@ -1316,6 +1609,7 @@ async def _deliver(
         state="read" if called else "delivered",
         created=now,
         deadline=now + MENTION_DEADLINE_S,
+        person=runs_for,
     )
     claimed = await team.store.claim(
         request, now=now, queue=QUEUED_MENTIONS, most_turns=MAX_CHAIN_TURNS
@@ -1334,13 +1628,16 @@ async def _deliver(
     if rate is not None:
         rate.admit(now)
     request = claimed.request
-    team.deliverer.publish(
+    await _tell(
+        team,
         TeamEvent(
-            type=EVENT_MESSAGE,
+            type=kind,
             session=record.address,
+            id=f"{kind}:{request.id}",
             to=member.agent_uid,
-            data={"request_id": request.id},
-        )
+            by=(chain.asker if chain is not None else "") if by is None else by,
+            data={"request_id": request.id, "state": request.state, **(about or {})},
+        ),
     )
     if called:
         try:
@@ -1781,6 +2078,9 @@ async def team_reply(team: Team, caller: Caller, said: ReplyIn) -> ReplyOut:
         raise TeamRefused(MENTION_ANSWERED, "answered")
     now = team.now()
     guard = team.presence.guard(address, me) if caller.native else None
+    # Every agent has one answer a message, and a few progress posts before it.
+    if guard is None and said.progress and request.progress >= ATTACHED_PROGRESS_POSTS:
+        raise TeamRefused(PROGRESS_SPENT.format(most=ATTACHED_PROGRESS_POSTS), "posts")
     try:
         if guard is not None:
             # Checked and counted with nothing awaited between: what is counted is what is posted.
@@ -1790,22 +2090,15 @@ async def team_reply(team: Team, caller: Caller, said: ReplyIn) -> ReplyOut:
     author = caller.author(address)
     text = team.redact(said.text)
     message_id = team.new_id()
-    late = now > request.deadline
+    # A turn's time does not run while it waits for a person's approval.
+    late = not request.waits_for and now > request.deadline
     if said.progress:
-        await team.deliverer.post(
-            address,
-            author,
-            text,
-            message_id=message_id,
-            reply_to=request.message_id,
-            late=late,
-            progress=True,
-        )
-        return ReplyOut(message_id=message_id, late=late)
+        return await _progress(team, request, author, text, message_id, late, now)
     # One write, no read: whoever follows the message has its answer now.
     await team.store.mark(request.id, state="answered", answer=text, answered_by=author)
     if guard is not None:
         guard.mention_closed(now, answered=True)
+    await _answer_told(team, request)
     record = await _session(team, address)
     shown = team.deliverer.post(
         address,
@@ -1831,13 +2124,84 @@ async def team_reply(team: Team, caller: Caller, said: ReplyIn) -> ReplyOut:
     return ReplyOut(message_id=message_id, late=late)
 
 
+async def _answer_told(team: Team, request: Request) -> None:
+    """Tell the agent that asked that its answer came; the one that answers is not told."""
+    asker = request.chain.asker if request.chain is not None else ""
+    if not asker:
+        return
+    await _tell(
+        team,
+        TeamEvent(
+            type=EVENT_MESSAGE,
+            session=request.session,
+            id=f"answer:{request.id}",
+            to=asker,
+            by=request.to,
+            data={"request_id": request.id, "state": "answered"},
+        ),
+    )
+
+
+async def _progress(
+    team: Team,
+    request: Request,
+    author: Dict[str, Any],
+    text: str,
+    message_id: str,
+    late: bool,
+    now: float,
+) -> ReplyOut:
+    """Show a progress post: no event, so it wakes nobody; it renews the turn's time."""
+    shown = team.deliverer.post(
+        request.session,
+        author,
+        text,
+        message_id=message_id,
+        reply_to=request.message_id,
+        late=late,
+        progress=True,
+    )
+    posts = request.progress + 1
+    if late or request.waits_for:
+        await asyncio.gather(shown, team.store.mark(request.id, progress=posts))
+        return ReplyOut(message_id=message_id, late=late)
+    # One clock for one piece of work: the items the turn holds are renewed with it.
+    await asyncio.gather(
+        shown,
+        team.store.mark(request.id, deadline=now + MENTION_DEADLINE_S, progress=posts),
+        _renew_items(team, request.session, request.to, now),
+    )
+    return ReplyOut(message_id=message_id, answer_within_s=MENTION_DEADLINE_S)
+
+
+async def _renew_items(team: Team, address: str, me: str, now: float) -> None:
+    """Renew the leases of the items a member holds in a session: one bounded read."""
+    if team.board is None:
+        return
+    held = await team.board.list(address, state="in_progress", holder=me, limit=BOARD_ROWS)
+    await asyncio.gather(
+        *(
+            team.board.change(
+                item.id,
+                {"holder": me, "lease_until": item.lease_until},
+                lease_until=now + BOARD_LEASE_S,
+                warned=0.0,
+            )
+            for item in held
+            if item.lease_until and not item.waits_for
+        )
+    )
+
+
 async def overdue(team: Team, request_id: str) -> None:
     """
     Close a message whose answer did not come by its deadline.
 
-    Called by the server at a message's deadline. The member's working line
-    ends, its sender is told, alone, and in session mode the member that
-    answers after it runs. A later answer is still posted, with a notice.
+    Called by the server at a message's deadline, as it stands then: a
+    progress post renews it, and it does not run while the turn waits for a
+    person's approval. The member's working line ends, its sender is told,
+    alone, and in session mode the member that answers after it runs. A
+    later answer is still posted, with a notice.
 
     Parameters
     ----------
@@ -1850,7 +2214,7 @@ async def overdue(team: Team, request_id: str) -> None:
     if request is None or request.state in ("answered", "refused"):
         return
     now = team.now()
-    if now < request.deadline:
+    if request.waits_for or now < request.deadline:
         return
     member = await team.store.member(request.session, request.to)
     if member is not None and member.reach == "attached":
@@ -1865,12 +2229,14 @@ async def overdue(team: Team, request_id: str) -> None:
 
 async def team_stop(team: Team, caller: Caller, said: StopIn) -> StopOut:
     """
-    End the chains running in a session, on purpose.
+    End the chains running in a session, and its wake-ups when asked, on purpose.
 
     For a person who writes in the session, never for an agent. The hops
     not started are refused; a turn that is running finishes, and asks
     nobody further. Nothing else stops a chain but the cancellation of its
-    root task (`cancel`): a new message stops none.
+    root task (`cancel`): a new message stops none. With ``wake_ups``, the
+    wake-ups pending in the session are ended with them: anybody who
+    writes in it stops them.
 
     Parameters
     ----------
@@ -1898,8 +2264,14 @@ async def team_stop(team: Team, caller: Caller, said: StopIn) -> StopOut:
     if not caller.writes:
         raise TeamRefused(NOT_WRITTEN, "not_written")
     address = _address(said.session)
-    stopped = await team.store.stop_chains(address, chains.STOPPED, now=team.now())
-    return StopOut(stopped=stopped)
+    if not said.wake_ups:
+        stopped = await team.store.stop_chains(address, chains.STOPPED, now=team.now())
+        return StopOut(stopped=stopped)
+    stopped, ended = await asyncio.gather(
+        team.store.stop_chains(address, chains.STOPPED, now=team.now()),
+        _scheduler(team).end_all(address),
+    )
+    return StopOut(stopped=stopped, wake_ups=ended)
 
 
 async def cancel(team: Team, caller: Caller, request_id: str) -> RequestStatusOut:
@@ -1942,3 +2314,452 @@ async def cancel(team: Team, caller: Caller, request_id: str) -> RequestStatusOu
         changes.update(state="refused", refusal=CANCELLED)
     marked = await team.store.mark(request_id, **changes)
     return _status_of(team, marked or request)
+
+
+# --- following a session ----------------------------------------------------------------------
+
+
+async def follow(team: Team, caller: Caller, session: str, after: int = 0) -> Followed:
+    """
+    Say the events a member is told after its cursor.
+
+    Called by the server where a member follows a session, and where it
+    resumes after a disconnection or a restart. A member is never told of
+    its own messages, answers or status. A gap between its cursor and the
+    oldest event kept is said: the member reads what it missed with
+    ``team_read``, which is complete.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        The member, as the server verified it.
+    session : str
+        The session.
+    after : int
+        The cursor the member saved: the last event it handled, 0 for none.
+
+    Returns
+    -------
+    Followed
+        The events, `READ_ROWS` at most, the cursor of the next read, and
+        whether events are gone.
+
+    Raises
+    ------
+    TeamRefused
+        The caller's token lacks the scope, the caller is no member, or no
+        invite lets it in.
+    """
+    if SCOPE_READ not in caller.scopes:
+        raise TeamRefused(NO_SCOPE.format(scope=SCOPE_READ, tool="following"), "scope")
+    address = _address(session)
+    _member_only(team, caller, TEAM_WAIT, address)
+    read = await team.store.events_after(
+        address, caller.agent_uid.upper(), max(0, after), READ_ROWS
+    )
+    return Followed(events=read.events, cursor=read.cursor, truncated=read.truncated)
+
+
+# --- a turn's time -----------------------------------------------------------------------------
+
+
+async def waiting(team: Team, request_id: str, waits_for: str) -> Optional[Request]:
+    """
+    Stop a turn's time while it waits for a person's approval.
+
+    Called by the server when the member's turn stops on an approval: the
+    message's task is ``input_required``, and its deadline does not run.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    request_id : str
+        The message the member answers.
+    waits_for : str
+        Who has to answer before the member goes on.
+
+    Returns
+    -------
+    Request or None
+        The message as it is then; ``None`` for one that is not open.
+    """
+    request = await team.store.request(request_id)
+    if request is None or request.state in ("answered", "refused"):
+        return None
+    if request.waits_for:
+        return await team.store.mark(request_id, waits_for=waits_for)
+    return await team.store.mark(
+        request_id, waits_for=waits_for, left=max(0.0, request.deadline - team.now())
+    )
+
+
+async def resumed(team: Team, request_id: str) -> Optional[Request]:
+    """
+    Run a turn's time again once the approval it waited for was answered.
+
+    The turn has what it had left when it stopped.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    request_id : str
+        The message the member answers.
+
+    Returns
+    -------
+    Request or None
+        The message as it is then, with its new deadline; ``None`` for one
+        that is not open or did not wait.
+    """
+    request = await team.store.request(request_id)
+    if request is None or request.state in ("answered", "refused") or not request.waits_for:
+        return None
+    return await team.store.mark(
+        request_id, waits_for="", deadline=team.now() + request.left, left=0.0
+    )
+
+
+async def turn_ending(team: Team, request_id: str) -> bool:
+    """
+    Tell a member that the time of its turn is nearly spent.
+
+    Called by the server `TURN_ENDING_S` before a message's deadline, as it
+    stands then. The member is told once per deadline: a progress post
+    renews the deadline, and it is told again before the new one.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    request_id : str
+        The message the member answers.
+
+    Returns
+    -------
+    bool
+        Whether the member was told: False for a message answered or
+        refused, one that waits for an approval, one whose end is further
+        than `TURN_ENDING_S` or passed, and one told already.
+    """
+    request = await team.store.request(request_id)
+    if request is None or request.state in ("answered", "refused") or request.waits_for:
+        return False
+    left = request.deadline - team.now()
+    if left <= 0 or left > TURN_ENDING_S or request.warned == request.deadline:
+        return False
+    await team.store.mark(request_id, warned=request.deadline)
+    await _tell(
+        team,
+        TeamEvent(
+            type=EVENT_TURN_ENDING,
+            session=request.session,
+            id=f"turn_ending:{request.id}:{int(request.deadline)}",
+            to=request.to,
+            data={"request_id": request.id, "left_s": int(left)},
+        ),
+    )
+    return True
+
+
+# --- wake-ups ----------------------------------------------------------------------------------
+
+
+def _scheduler(team: Team) -> TeamScheduler:
+    """The scheduler, or the refusal of a server that has none."""
+    if team.scheduler is None:
+        raise TeamRefused(NO_SCHEDULER, "no_scheduler")
+    return team.scheduler
+
+
+def _wake_line(wake: WakeUp) -> WakeLine:
+    """A wake-up, as its member reads it."""
+    return WakeLine(
+        wake_id=wake.id,
+        member=wake.member,
+        when=wake.schedule.said,
+        due=_iso(wake.due),
+        ends=_iso(wake.ends),
+        note=wake.note,
+    )
+
+
+async def _wake_member(team: Team, caller: Caller, said: WakeIn, address: str) -> str:
+    """The member a call of ``team_wake`` is about: the caller, or the one a person names."""
+    if caller.agent_uid:
+        return caller.agent_uid.upper()
+    if not said.member.strip():
+        raise TeamRefused(WAKE_NAMES_A_MEMBER, "no_member")
+    member = await _find(team, address, said.member)
+    if member is None:
+        raise TeamRefused(NO_MEMBER.format(name=said.member.lstrip("@")), "no_member")
+    return member.agent_uid
+
+
+async def _wake_set(team: Team, caller: Caller, said: WakeIn, address: str) -> None:
+    """Set one wake-up: for the person the caller works for, within the bounds."""
+    scheduler = _scheduler(team)
+    if not said.note.strip():
+        raise TeamRefused(WAKE_SAYS_WHY, "empty")
+    now = team.now()
+    try:
+        schedule = parse(said.when, now=now, start=said.start, end=said.end, timezone=said.timezone)
+        due = first_due(schedule, now)
+    except BadSchedule as bad:
+        raise TeamRefused(bad.sentence, "when") from None
+    member = await _wake_member(team, caller, said, address)
+    if caller.agent_uid:
+        # A wake-up is set in a turn a person started: it runs for them.
+        held, pending, held_in_all = await asyncio.gather(
+            team.store.open_request(address, member),
+            scheduler.pending(address, member),
+            scheduler.count(address),
+        )
+        person = _runs_for(held) if held is not None and held.state == "read" else ""
+        if not person:
+            raise TeamRefused(WAKE_NEEDS_A_PERSON, "no_person")
+    else:
+        person = caller.person_uid
+        pending, held_in_all = await asyncio.gather(
+            scheduler.pending(address, member), scheduler.count(address)
+        )
+    if len(pending) >= WAKE_PENDING:
+        raise TeamRefused(TOO_MANY, "too_many")
+    if held_in_all >= WAKE_SESSION_PENDING:
+        raise TeamRefused(TOO_MANY_A_SESSION, "too_many")
+    await scheduler.set(
+        WakeUp(
+            id=team.new_id(),
+            session=address,
+            member=member,
+            person=person,
+            set_by=caller.key,
+            note=team.redact(said.note.strip()),
+            schedule=schedule,
+            due=due,
+            ends=repeat_ends(schedule, now),
+            created=now,
+        )
+    )
+
+
+async def team_wake(team: Team, caller: Caller, said: WakeIn) -> WakeOut:
+    """
+    Set, list and end the caller's own wake-ups in a session.
+
+    A member asks to be told later: in a delay, at a time with its
+    timezone, every so often between two times, or on a cron rule
+    (`mentions.wake`). A wake-up belongs to the person the member was
+    working for when it set it, so an agent sets one only while it answers
+    a message a person started; a person sets one for a member they name.
+    A member lists and ends its own; a person who writes in the session
+    lists and ends any of it; the person a repeating one runs for renews it.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    caller : Caller
+        Who calls, as the server verified it.
+    said : WakeIn
+        The session, what to do, and the wake-up.
+
+    Returns
+    -------
+    WakeOut
+        The wake-ups pending after the call, and how many it ended.
+
+    Raises
+    ------
+    TeamRefused
+        The scope, a caller that is no member or that no invite lets in, a
+        person who does not write in the session, a schedule that cannot be
+        read, is past or runs more often than `WAKE_EVERY_S`, a note that
+        says nothing, an agent that answers no message of a person,
+        `WAKE_PENDING` pending already for the member or
+        `WAKE_SESSION_PENDING` for the session, or a wake-up that is not
+        the caller's.
+    """
+    _scope(caller, TEAM_WAKE)
+    address = _address(said.session)
+    scheduler = _scheduler(team)
+    mine = caller.agent_uid.upper()
+    if mine:
+        _member_only(team, caller, TEAM_WAKE, address)
+    elif not caller.writes:
+        raise TeamRefused(NOT_WRITTEN, "not_written")
+    ended = 0
+    if said.action == "set":
+        await _wake_set(team, caller, said, address)
+    elif said.action in ("end", "renew"):
+        wake = await scheduler.get(said.wake_id)
+        # A member ends its own; a person who writes in the session ends any of it.
+        if wake is None or wake.session != address or (mine and wake.member != mine):
+            raise TeamRefused(NO_WAKE, "no_wake")
+        if said.action == "end":
+            ended = int(await scheduler.end(wake.id))
+        elif mine or wake.person != caller.person_uid or not wake.schedule.repeats:
+            raise TeamRefused(ONLY_ITS_PERSON_RENEWS, "not_its_person")
+        else:
+            await scheduler.set(
+                wake.model_copy(update={"ends": repeat_ends(wake.schedule, team.now())})
+            )
+    if mine or said.member.strip():
+        pending = await scheduler.pending(address, await _wake_member(team, caller, said, address))
+    else:
+        pending = await scheduler.in_session(address, WAKE_SESSION_PENDING)
+    return WakeOut(wake_ups=[_wake_line(wake) for wake in pending], ended=ended)
+
+
+async def _wake_turn(
+    team: Team, record: SessionRecord, member: Member, wake: WakeUp, due: float
+) -> bool:
+    """Hand a member the turn of a wake-up, as a message is handed: claimed once per occurrence."""
+    message_id = hashlib.sha256(f"wake|{wake.id}|{int(due)}".encode()).hexdigest()[:32]
+    text = f"Wake-up due {_iso(due)}: {wake.note}"
+    now = team.now()
+    try:
+        request = await _deliver(
+            team,
+            record,
+            member,
+            sender=f"wake:{wake.id}",
+            author=dict(
+                agent_author(
+                    member.agent_uid, member.name, member.emoji, record.address, member.runs_as
+                )
+            ),
+            text=text,
+            message_id=message_id,
+            # No chain: the turn asks no other agent, and assigns no item to one.
+            chain=None,
+            person="",
+            kind=EVENT_WAKE,
+            about={"wake_id": wake.id, "due": _iso(due)},
+            by="",
+        )
+    except TeamRefused as refused:
+        team.deliverer.refuse(record.address, wake.set_by, refused.sentence)
+        return False
+    if record.mode == SESSION_MODE and request.created >= now:
+        # The note is written in the record, where every member reads why the turn ran.
+        appended = await team.store.append_turn(
+            record.address,
+            person_turn(
+                {"kind": "wake", "uid": member.agent_uid, "name": f"{member.name} (wake-up)"},
+                text,
+                message_id,
+            ),
+        )
+        _fold_when_due(team, record.address, appended.tail_tokens)
+    return True
+
+
+async def _hand_missed(team: Team, address: str, me: str) -> None:
+    """Hand a native agent, once, the wake-ups that came while it was away: the latest only."""
+    scheduler = _scheduler(team)
+    missed = [wake for wake in await scheduler.pending(address, me) if wake.missed]
+    if not missed:
+        return
+    record, member = await asyncio.gather(
+        team.store.session(address), team.store.member(address, me)
+    )
+    if record is None or member is None:
+        return
+    for wake in missed:
+        await _wake_turn(team, record, member, wake, wake.missed)
+        if wake.due:
+            await scheduler.set(wake.model_copy(update={"missed": 0.0}))
+        else:
+            await scheduler.end(wake.id)
+
+
+async def _wake(team: Team, wake: WakeUp, now: float) -> bool:
+    """Fire one wake-up that is due: once, with the time it was due."""
+    scheduler = _scheduler(team)
+    fired = fire(wake, now)
+    if fired is None:
+        return False
+    if team.person_writes is None:
+        raise RuntimeError("A server that fires wake-ups says whether a person still writes.")
+    record, member, writes = await asyncio.gather(
+        team.store.session(wake.session),
+        team.store.member(wake.session, wake.member),
+        team.person_writes(wake.person, wake.session),
+    )
+    past_its_end = bool(wake.ends) and wake.due > wake.ends
+    if record is None or member is None or not writes or past_its_end:
+        # Its member left, its person writes in the session no more, or nobody renewed it.
+        await scheduler.end(wake.id)
+        return False
+    if member.reach == "attached" and not _present(team, wake.session, member, now):
+        # Away: it waits, and is handed over once at the agent's next wait, the latest only.
+        kept = fired.then if fired.then is not None else wake.model_copy(update={"due": 0.0})
+        await scheduler.set(kept.model_copy(update={"missed": fired.due}))
+        return False
+    # Told first, kept after: told again after a stop between the two, it is claimed once.
+    woken = await _wake_turn(team, record, member, wake, fired.due)
+    if fired.then is None:
+        await scheduler.end(wake.id)
+    else:
+        await scheduler.set(fired.then)
+    return woken
+
+
+async def wakes_due(team: Team, limit: int = WAKE_DUE_ROWS) -> int:
+    """
+    Fire the wake-ups that are due.
+
+    Called by the server at each tick of the scheduler. One bounded read of
+    what is due before now; each is told once, with the time it was due,
+    however many of its occurrences passed while nothing ran, and kept with
+    its next occurrence. A wake-up whose member left, whose person writes
+    in the session no more, or that passed its end with nobody to renew it,
+    is ended and wakes nobody. Its member is handed a turn as for a
+    message, which it answers with ``team_reply``; the turn holds no
+    message of a person, so it asks no other agent. A native agent that is
+    away is not woken: the wake-up waits for its next wait.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    limit : int
+        The wake-ups one tick fires at most: the rest are due at the next.
+
+    Returns
+    -------
+    int
+        How many members were woken.
+    """
+    scheduler = _scheduler(team)
+    now = team.now()
+    due = await scheduler.due_before(now, limit)
+    # Side by side: a tick waits for its slowest wake-up, not their sum.
+    return sum(await asyncio.gather(*(_wake(team, wake, now) for wake in due)))
+
+
+async def writes_no_more(team: Team, session: str, person_uid: str) -> int:
+    """
+    End, at once, the wake-ups that run for a person who writes in a session no more.
+
+    Called by the server when a person's access to a session ends.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    session : str
+        The session.
+    person_uid : str
+        The person.
+
+    Returns
+    -------
+    int
+        How many wake-ups were ended.
+    """
+    return await _scheduler(team).end_all(_address(session), person=person_uid)
