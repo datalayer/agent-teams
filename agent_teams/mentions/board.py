@@ -23,7 +23,8 @@ labels, the message it came from and, once it ended, an outcome.
 Like the team tools (`mentions.tools`), each is a function given a `Team`
 (with its ``board``, a `BoardStore`), the `Caller` the server verified and
 the tool's input. Beside them, what a server calls itself: `lease_ending`
-and `lease_lapsed` at the two times of a lease, `item_waiting` and
+and `lease_lapsed` at the two times of a lease, `not_taken` at the time an
+item told to its assignee was to be taken by, `item_waiting` and
 `item_resumed` around a person's approval, and `expire_done`.
 
 **Holding is a lease.** A holder has an item `BOARD_LEASE_S` seconds,
@@ -35,13 +36,21 @@ that works on it (`tools.team_reply`): one clock for one piece of work. A
 waits for a person's approval. The platform cannot stop an agent that
 lost its lease: its late ``board_finish`` is refused in a sentence.
 
+**An item told and not taken is released.** An assignee that was told of
+a ready item has `BOARD_LEASE_S` seconds to take it (`Item.take_by`). Past
+that the item is released (`not_taken`): it has no assignee, so it is
+ready for any member, and the member (or the person) that added it is told
+once (`contract.EVENT_ITEM_RELEASED`). An item that waits to be handed to
+a native agent that is away was told to nobody: its time has not started.
+
 **Only who has to act is told.** `contract.EVENT_ITEM_READY` to the
 assignee alone, and to nobody for an item with none: a member finds it
 when it reads the board. `contract.EVENT_LEASE_ENDING` to the holder.
 `contract.EVENT_ITEM_FINISHED` to the item's creator; an item that waited
 for it and waits for nothing else becomes ``ready``, and its assignee is
 told that. `contract.EVENT_ITEM_BLOCKED` to the creator of an item whose
-wait was cancelled. Never to the member whose act it is.
+wait was cancelled, and `contract.EVENT_ITEM_RELEASED` to the creator of
+one its assignee did not take in time. Never to the member whose act it is.
 
 **A ready item starts a turn of its assignee as a message does**
 (`tools._deliver`): claimed once, with a turn's time, in the chain the
@@ -62,7 +71,10 @@ native agent acts under its invite, asked at each call. A member of
 another account than the session's sees the items assigned to it and no
 other: not their titles, their labels or that they exist.
 
-**Speed.** ``board_list`` is one bounded query after a cursor. A take and
+**Speed.** A wait reads the board only for a native agent that was away:
+one bounded read of the ready items assigned to it (`hand_ready`), and
+none for a member that was present all along. ``board_list`` is one
+bounded query after a cursor. A take and
 an end are one write that holds only when the item is still as it was
 read. An end reads only the items that list the ended one
 (`BoardStore.waiting_on`), and what those still wait for in one keyed
@@ -108,6 +120,7 @@ from .contract import (
     EVENT_ITEM_BLOCKED,
     EVENT_ITEM_FINISHED,
     EVENT_ITEM_READY,
+    EVENT_ITEM_RELEASED,
     EVENT_LEASE_ENDING,
     MAX_POST_CHARS,
     QUEUED_MENTIONS,
@@ -167,6 +180,7 @@ __all__ = [
     "item_waiting",
     "lease_ending",
     "lease_lapsed",
+    "not_taken",
 ]
 
 #: Said to a server that serves no board.
@@ -218,6 +232,7 @@ ONLY_A_MEMBER_TAKES = "Only an agent that is a member of the session takes an it
 #: The notes of an item given back.
 LEASE_NOTE = "Its lease ended while {name} held it."
 RELEASED_NOTE = "Released by {name}."
+NOT_TAKEN_NOTE = "{name} was told of it and did not take it in time."
 #: What a member is handed when an item is ready for it: never the item's text.
 READY_TEXT = (
     "An item of the board is ready for you: {title} (item {item_id}). Read it with "
@@ -276,6 +291,10 @@ class Item(BaseModel):
     told : str
         The id of the turn its assignee was handed for it; ``""`` while it
         waits to be handed over.
+    take_by : float
+        When an item told to its assignee is released unless it was taken:
+        `BOARD_LEASE_S` after it was told; 0 for one told to nobody, taken
+        or done.
     lease_until : float
         When its holder's lease ends; 0 with no holder, and while it waits.
     lease_left : float
@@ -321,6 +340,7 @@ class Item(BaseModel):
     creator_person: str = ""
     author: Dict[str, Any] = Field(default_factory=dict)
     told: str = ""
+    take_by: float = 0.0
     lease_until: float = 0.0
     lease_left: float = 0.0
     waits_for: str = ""
@@ -919,7 +939,7 @@ async def _open(
     another account is not assigned: for it, the item does not exist.
     """
     record, item = await asyncio.gather(
-        team.store.session(address), _board(team).item(item_id.strip())
+        team.store.session(address, caller), _board(team).item(item_id.strip())
     )
     if record is None:
         raise TeamRefused(NO_SESSION, "no_session")
@@ -994,21 +1014,28 @@ async def _circle(team: Team, item_id: str, blockers: Sequence[Item]) -> None:
 # --- who is told -------------------------------------------------------------------------------
 
 
-async def _hand(team: Team, record: SessionRecord, item: Item, by: str) -> bool:
+async def _hand(
+    team: Team, record: SessionRecord, item: Item, by: str, caller: Optional[Caller]
+) -> bool:
     """Hand an item to the member that has to act on it, as a message is handed.
 
     Its assignee when it is ready, its holder when it kept it while it
     waited. Nobody for an item with neither, and nobody when the act is
     that member's own. A native agent that is away is handed nothing: the
-    item waits for its next wait.
+    item waits for its next wait. An assignee that is told has
+    `BOARD_LEASE_S` to take the item (`Item.take_by`, `not_taken`). In
+    session mode the turn takes its place in the session's order.
     """
     to = item.holder or item.assignee
     if not to or to == by:
         return False
-    member = await team.store.member(record.address, to)
+    member = await team.store.member(record.address, to, caller)
     if member is None:
         return False
-    if member.reach == "attached" and not _present(team, record.address, member, team.now()):
+    now = team.now()
+    if member.reach == "attached" and not _present(team, record.address, member, now):
+        # Its next wait reads what waited: kept in memory, no wait asks for nothing.
+        team.presence.guard(record.address, to).something_waits()
         return False
     hop = item.hop_for(to)
     try:
@@ -1028,15 +1055,26 @@ async def _hand(team: Team, record: SessionRecord, item: Item, by: str) -> bool:
             about={"item_id": item.id},
             by=by,
             runs_for=item.person,
+            caller=caller,
         )
     except TeamRefused as refused:
         team.deliverer.refuse(record.address, item.creator, refused.sentence)
+        if member.reach == "attached":
+            # Not handed over (too many wait for it): its next wait asks again.
+            team.presence.guard(record.address, to).something_waits()
         return False
-    await _board(team).change(item.id, {}, told=request.id)
+    if item.told == request.id:
+        # Handed before, for the same time it became ready: its time to take it stands.
+        return True
+    # Its assignee has the lease time to take it; a holder that kept it has it already.
+    take_by = 0.0 if item.holder else now + BOARD_LEASE_S
+    await _board(team).change(item.id, {}, told=request.id, take_by=take_by)
     return True
 
 
-async def _tell_ready(team: Team, record: SessionRecord, items: Sequence[Item], by: str) -> None:
+async def _tell_ready(
+    team: Team, record: SessionRecord, items: Sequence[Item], by: str, caller: Optional[Caller]
+) -> None:
     """Hand the items that became ready to who acts on them.
 
     In session mode they run one after the other: the first is handed, and
@@ -1049,10 +1087,12 @@ async def _tell_ready(team: Team, record: SessionRecord, items: Sequence[Item], 
         first = acted[0]
         await _board(team).change(first.id, {}, then=first.then + tuple(i.id for i in acted[1:]))
         acted = [first]
-    await asyncio.gather(*(_hand(team, record, item, by) for item in acted))
+    await asyncio.gather(*(_hand(team, record, item, by, caller) for item in acted))
 
 
-async def _then(team: Team, record: SessionRecord, item: Item) -> None:
+async def _then(
+    team: Team, record: SessionRecord, item: Item, caller: Optional[Caller]
+) -> None:
     """In session mode, hand the item that runs after one that ended."""
     order = list(item.then)
     if not order:
@@ -1067,16 +1107,18 @@ async def _then(team: Team, record: SessionRecord, item: Item) -> None:
             following = (
                 await board.change(following.id, {}, then=following.then + tuple(order))
             ) or following
-        await _hand(team, record, following, "")
+        await _hand(team, record, following, "", caller)
         return
 
 
-async def hand_ready(team: Team, session: str, agent_uid: str) -> int:
+async def hand_ready(team: Team, session: str, agent_uid: str, caller: Optional[Caller]) -> int:
     """
     Hand a native agent the ready items that waited while it was away.
 
-    Called where the agent opens a wait (`tools.team_wait`). One bounded
-    read of the ready items assigned to it; nothing more when none waited.
+    Called where the agent opens a wait after it was away
+    (`tools.team_wait`): never on the wait of a member that was present
+    all along. One bounded read of the ready items assigned to it; nothing
+    more when none waited.
 
     Parameters
     ----------
@@ -1086,6 +1128,8 @@ async def hand_ready(team: Team, session: str, agent_uid: str) -> int:
         The session.
     agent_uid : str
         The agent that waits.
+    caller : Caller or None
+        The agent, as the server verified it for its wait.
 
     Returns
     -------
@@ -1102,10 +1146,10 @@ async def hand_ready(team: Team, session: str, agent_uid: str) -> int:
     ]
     if not waited:
         return 0
-    record = await team.store.session(address)
+    record = await team.store.session(address, caller)
     if record is None:
         return 0
-    return sum([await _hand(team, record, item, "") for item in waited])
+    return sum([await _hand(team, record, item, "", caller) for item in waited])
 
 
 async def _creator_told(team: Team, kind: Any, item: Item, by: str, data: Dict[str, Any]) -> None:
@@ -1134,6 +1178,7 @@ async def _give_back(team: Team, item: Item, now: float, note: str, **more: Any)
         state="blocked" if item.state == "blocked" else "ready",
         holder="",
         told="",
+        take_by=0.0,
         lease_until=0.0,
         lease_left=0.0,
         waits_for="",
@@ -1144,33 +1189,34 @@ async def _give_back(team: Team, item: Item, now: float, note: str, **more: Any)
     )
 
 
-async def _lapsed(team: Team, item: Item, now: float) -> bool:
+async def _lapsed(team: Team, item: Item, now: float, caller: Optional[Caller]) -> bool:
     """Give back an item whose holder's lease ended, and hand it to its assignee: whether it was."""
     if not item.holder or not item.lease_until or item.waits_for or now < item.lease_until:
         return False
     record, member = await asyncio.gather(
-        team.store.session(item.session), team.store.member(item.session, item.holder)
+        team.store.session(item.session, caller),
+        team.store.member(item.session, item.holder, caller),
     )
     name = f"@{_typed(member)}" if member is not None else item.holder
     given = await _give_back(team, item, now, LEASE_NOTE.format(name=name), held_before=item.holder)
     if given is None:
         return False
     if record is not None:
-        after: List[Awaitable[Any]] = [_then(team, record, given)]
+        after: List[Awaitable[Any]] = [_then(team, record, given, caller)]
         if given.state == "ready":
             # Its assignee is told again, the one that lost it included: it is ready.
-            after.append(_tell_ready(team, record, [given], ""))
+            after.append(_tell_ready(team, record, [given], "", caller))
         await asyncio.gather(*after)
     return True
 
 
-async def _holds(team: Team, item: Item, me: str, now: float) -> None:
+async def _holds(team: Team, item: Item, me: str, now: float, caller: Caller) -> None:
     """Refuse a caller that does not hold an item, or whose lease on it ended."""
     if item.holder != me:
         if item.held_before == me:
             raise TeamRefused(LEASE_ENDED, "lease_ended")
         raise TeamRefused(NOT_HOLDER, "not_holder")
-    if await _lapsed(team, item, now):
+    if await _lapsed(team, item, now, caller):
         raise TeamRefused(LEASE_ENDED, "lease_ended")
 
 
@@ -1210,7 +1256,8 @@ async def board_list(team: Team, caller: Caller, said: BoardListIn) -> BoardList
     me = _enter(team, caller, BOARD_LIST, address, write=False)
     named = said.assignee.strip()
     record, member = await asyncio.gather(
-        team.store.session(address), _find(team, address, named) if named else asyncio.sleep(0)
+        team.store.session(address, caller),
+        _find(team, address, named, caller) if named else asyncio.sleep(0),
     )
     if record is None:
         raise TeamRefused(NO_SESSION, "no_session")
@@ -1259,7 +1306,7 @@ async def _turn_of(
     """The turn an agent adds an item in: the message it answers, or an item it holds."""
     if for_item:
         _, source = await _open(team, caller, address, for_item)
-        await _holds(team, source, me, now)
+        await _holds(team, source, me, now, caller)
         return _Turn(source.person, source.runs_in(me), source.message_id)
     answered = await team.store.open_request(address, me)
     # A wake-up's turn holds no message of a person: it adds no item.
@@ -1343,8 +1390,8 @@ async def board_add(team: Team, caller: Caller, said: BoardAddIn) -> ItemOut:
     item_id = team.new_id()
     named = said.assignee.strip()
     record, member, blockers = await asyncio.gather(
-        team.store.session(address),
-        _find(team, address, named) if named else asyncio.sleep(0),
+        team.store.session(address, caller),
+        _find(team, address, named, caller) if named else asyncio.sleep(0),
         _blockers(team, item_id, address, said.blocked_by),
     )
     if record is None:
@@ -1395,7 +1442,7 @@ async def board_add(team: Team, caller: Caller, said: BoardAddIn) -> ItemOut:
     if rate is not None:
         rate.admit(now)
     if added.state == "ready":
-        await _tell_ready(team, record, [added], me)
+        await _tell_ready(team, record, [added], me, caller)
     return _shown(team, added, caller, now)
 
 
@@ -1446,6 +1493,7 @@ async def board_take(team: Team, caller: Caller, said: BoardTakeIn) -> ItemOut:
         {"state": "ready", "holder": ""},
         state="in_progress",
         holder=me,
+        take_by=0.0,
         lease_until=now + BOARD_LEASE_S,
         lease_left=0.0,
         warned=0.0,
@@ -1467,8 +1515,8 @@ async def _assign(
     if me and item.creator_agent != me:
         raise TeamRefused(NOT_CREATOR, "not_creator")
     if not to.strip():
-        return {"assignee": "", "told": ""}
-    member = await _find(team, record.address, to)
+        return {"assignee": "", "told": "", "take_by": 0.0}
+    member = await _find(team, record.address, to, caller)
     if member is None:
         raise TeamRefused(NO_MEMBER.format(name=to.lstrip("@")), "no_member")
     if not me:
@@ -1478,7 +1526,7 @@ async def _assign(
             rate.admit(now)
     elif member.agent_uid != me:
         _hop(caller, record, member, item.chain)
-    return {"assignee": member.agent_uid, "told": ""}
+    return {"assignee": member.agent_uid, "told": "", "take_by": 0.0}
 
 
 async def _held_changes(team: Team, item: Item, said: BoardUpdateIn, now: float) -> Dict[str, Any]:
@@ -1548,7 +1596,7 @@ async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemO
     if said.assignee is None or edits or (bool(me) and item.holder == me):
         if not me:
             raise TeamRefused(NOT_HOLDER, "not_holder")
-        await _holds(team, item, me, now)
+        await _holds(team, item, me, now, caller)
         changes.update(await _held_changes(team, item, said, now))
     if said.assignee is not None:
         changes.update(await _assign(team, caller, me, record, item, said.assignee, now))
@@ -1558,14 +1606,16 @@ async def board_update(team: Team, caller: Caller, said: BoardUpdateIn) -> ItemO
     if changed is None:
         raise TeamRefused(NO_ITEM, "changed")
     if said.assignee is not None and changed.assignee != item.assignee and changed.state == "ready":
-        await _tell_ready(team, record, [changed], me)
+        await _tell_ready(team, record, [changed], me, caller)
     return _shown(team, changed, caller, now)
 
 
 # --- board_finish ------------------------------------------------------------------------------
 
 
-async def _unblock(team: Team, record: SessionRecord, item: Item, by: str, now: float) -> None:
+async def _unblock(
+    team: Team, record: SessionRecord, item: Item, by: str, now: float, caller: Optional[Caller]
+) -> None:
     """Make ready the items that waited for one that is done and wait for nothing else.
 
     Reads the items that list it, and what those still wait for in one
@@ -1602,11 +1652,16 @@ async def _unblock(team: Team, record: SessionRecord, item: Item, by: str, now: 
             )
         else:
             freed = await board.change(
-                held.id, {"state": "blocked", "holder": ""}, state="ready", told="", updated=now
+                held.id,
+                {"state": "blocked", "holder": ""},
+                state="ready",
+                told="",
+                take_by=0.0,
+                updated=now,
             )
         if freed is not None:
             ready.append(freed)
-    await _tell_ready(team, record, ready, by)
+    await _tell_ready(team, record, ready, by, caller)
 
 
 async def _cancelled(team: Team, item: Item, by: str) -> None:
@@ -1691,7 +1746,7 @@ async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemO
         raise TeamRefused(ALREADY_DONE, "done")
     now = team.now()
     if me:
-        await _holds(team, item, me, now)
+        await _holds(team, item, me, now, caller)
     elif said.outcome == "done":
         raise TeamRefused(PERSON_RELEASES_OR_CANCELS, "not_holder")
     author = caller.author(address)
@@ -1706,6 +1761,7 @@ async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemO
             state="done",
             outcome=said.outcome,
             result=result,
+            take_by=0.0,
             lease_until=0.0,
             lease_left=0.0,
             waits_for="",
@@ -1714,10 +1770,10 @@ async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemO
         )
     if ended is None:
         raise TeamRefused(NO_ITEM, "changed")
-    after: List[Awaitable[Any]] = [_then(team, record, ended)]
+    after: List[Awaitable[Any]] = [_then(team, record, ended, caller)]
     if said.outcome == "released":
         if ended.state == "ready":
-            after.append(_tell_ready(team, record, [ended], me))
+            after.append(_tell_ready(team, record, [ended], me, caller))
     else:
         after.append(
             _creator_told(
@@ -1731,7 +1787,7 @@ async def board_finish(team: Team, caller: Caller, said: BoardFinishIn) -> ItemO
         if said.outcome == "cancelled":
             after.append(_cancelled(team, ended, me))
         else:
-            after.append(_unblock(team, record, ended, me, now))
+            after.append(_unblock(team, record, ended, me, now, caller))
             if me and ended.message_id and result:
                 after.append(_post_result(team, record, ended, author, result))
     await asyncio.gather(*after)
@@ -1806,7 +1862,75 @@ async def lease_lapsed(team: Team, item_id: str) -> bool:
         Whether the item was given back.
     """
     item = await _board(team).item(item_id)
-    return item is not None and await _lapsed(team, item, team.now())
+    return item is not None and await _lapsed(team, item, team.now(), None)
+
+
+async def not_taken(team: Team, item_id: str) -> bool:
+    """
+    Release an item its assignee was told of and did not take in time.
+
+    Called by the server at the time the item was to be taken by
+    (`Item.take_by`: `BOARD_LEASE_S` after its assignee was told), as it
+    stands then. The item stays ``ready`` and has no assignee any more: any
+    member takes it, the one it was assigned to included. The member, or
+    the person, that added it is told once
+    (`contract.EVENT_ITEM_RELEASED`). In session mode the assignee of the
+    item that was to run after it is handed its own.
+
+    One keyed read of the item, and nothing more for one that was taken,
+    assigned again or ended meanwhile.
+
+    Parameters
+    ----------
+    team : Team
+        What the server gives.
+    item_id : str
+        The item.
+
+    Returns
+    -------
+    bool
+        Whether the item was released.
+    """
+    item = await _board(team).item(item_id)
+    now = team.now()
+    if item is None or item.state != "ready" or item.holder or not item.assignee:
+        return False
+    if not item.take_by or now < item.take_by:
+        return False
+    record, member = await asyncio.gather(
+        team.store.session(item.session, None),
+        team.store.member(item.session, item.assignee, None),
+    )
+    name = f"@{_typed(member)}" if member is not None else item.assignee
+    released = await _board(team).change(
+        item.id,
+        {"state": "ready", "holder": "", "assignee": item.assignee, "take_by": item.take_by},
+        assignee="",
+        told="",
+        take_by=0.0,
+        note=NOT_TAKEN_NOTE.format(name=name),
+        updated=now,
+    )
+    if released is None:
+        return False
+    told = _tell(
+        team,
+        TeamEvent(
+            type=EVENT_ITEM_RELEASED,
+            session=item.session,
+            # Once each time it was told and not taken: told again, it is the same event.
+            id=f"{EVENT_ITEM_RELEASED}:{item.id}:{item.told}",
+            to=item.creator_agent,
+            person=item.creator_person,
+            data={"item_id": item.id, "assignee": item.assignee},
+        ),
+    )
+    if record is None:
+        await told
+    else:
+        await asyncio.gather(told, _then(team, record, released, None))
+    return True
 
 
 async def item_waiting(team: Team, item_id: str, waits_for: str) -> Optional[Item]:

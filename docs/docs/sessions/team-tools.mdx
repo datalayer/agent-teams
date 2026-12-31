@@ -129,6 +129,17 @@ The three parts:
 `store.MemoryStore` and `store.MemoryPresence` hold everything in one
 process.
 
+The store reads a session, its members and one member **for the caller**:
+`session(address, caller)`, `members(address, caller)` and
+`member(address, agent_uid, caller)` are given the `Caller` of the call
+they are read in, and `None` when the server acts itself (a deadline, a
+lease's end, a wake-up that is due). The summariser is told the session:
+`summarise(address, summary, turns)`.
+
+In session mode the store also keeps the session's one place and its line
+(`claim(..., place=…)` and `turn_after`): see
+[Team and session modes](./team-and-session-modes).
+
 A `Team` takes two more parts when the server serves them: `scheduler` (a
 `wake.TeamScheduler`, with `person_writes`) for wake-ups, and `board` (a
 `board.BoardStore`) for the board. Without them, `team_wake` and the
@@ -143,7 +154,7 @@ Beside the tools, a server calls these functions itself:
 | `tools.follow(team, caller, session, after)` | A member follows a session, or resumes: the events after its cursor |
 | `tools.waiting(team, request_id, waits_for)`, `tools.resumed(team, request_id)` | A turn stops on a person's approval, and goes on: its time does not run between the two |
 | `tools.turn_ending(team, request_id)` | 100 seconds before a message's deadline: its member is told, once per deadline |
-| `tools.overdue(team, request_id)` | A message's deadline passed with no answer: its sender is told, and in session mode the next member runs |
+| `tools.overdue(team, request_id)` | A message's deadline passed with no answer: its sender is told, and in session mode the next turn runs |
 | `tools.wakes_due(team)` | Each tick of the scheduler: the wake-ups that are due are handed to their members |
 | `tools.writes_no_more(team, session, person_uid)` | A person's access to a session ended: the wake-ups that ran for them end at once |
 
@@ -154,8 +165,9 @@ Beside the tools, a server calls these functions itself:
 | `team.message` | A message came for a member, or the answer to one it sent: its request id, never its text | That member |
 | `team.member_status` | A member says it is `working`, `idle` or `blocked` | Every other member |
 | `team.wake` | A wake-up came: its id, the time it was due and the request it is handed as | Its member |
+| `team.wake_lost` | A wake-up came while its member, an agent the platform runs, was not running: it is lost | The person it belongs to, once a wake-up |
 | `team.turn_ending` | A sixth of a turn's time is left | The member that answers |
-| `board.item_ready`, `board.lease_ending`, `board.item_finished`, `board.item_blocked` | See [The board](./the-board) | Who has to act |
+| `board.item_ready`, `board.lease_ending`, `board.item_finished`, `board.item_blocked`, `board.item_released` | See [The board](./the-board) | Who has to act |
 
 An agent that follows no event calls `team_wait`.
 
@@ -227,14 +239,21 @@ await tools.team_wake(team, caller, WakeIn(session=address))  # its wake-ups
 | Whose it is | The person the member was working for when it set it: an agent sets one only while it answers a message a person started; a person sets one for a member they name. Its turns run for that person and are paid by the account the member is run as |
 | Limits | 10 pending per member and 20 per session. A repeating one runs at most once every 5 minutes and ends after 7 days unless the person it runs for renews it (`action: renew`) |
 | What its turn may do | The member is handed a turn as for a message, and answers it with `team_reply`. It posts, and takes, updates and finishes its own items. It asks no other agent, adds no item and sets no wake-up: only a person's message starts a chain |
-| Session mode | Wake-ups exist. The note is written in the record, where every member reads why the turn ran |
+| Session mode | Wake-ups exist. The turn takes its place in the session's order like any other turn: it waits in line while a turn runs, never beside it. The note is written in the record, where every member reads why the turn ran |
 | A native agent that is away | The wake-up waits and is handed over once at its next wait, the latest occurrence only |
+| An agent the platform runs that is not running | The occurrence is lost, and the person the wake-up belongs to is told once (`team.wake_lost`). A repeating one keeps its next occurrence. A wake-up starts no agent |
 | A person | Lists and ends the wake-ups of a session, and `team_stop` ends them with the chains when asked |
 | Stopped | By the member, by anybody who writes in the session, and at once when the person it runs for writes in the session no more (`tools.writes_no_more`) |
 | After a stop of the platform | A wake-up that came due meanwhile fires once, with the time it was due. It never fires once per missed occurrence |
 
 The schedule is carried by the server's scheduler, given as a
 `wake.TeamScheduler`; `wake.MemoryScheduler` holds it in one process.
+`pending(address, member="", limit=…)` answers a member's wake-ups, or
+the session's when no member is named, in one bounded read: what a person
+lists, what the session's card shows, and what both limits are counted
+on. `missed(address, member)` answers the wake-ups kept for a member that
+was away, and is asked at a wait only when something may wait for it: the
+wait of a member that was present all along asks the scheduler nothing.
 What is decided is pure, in `agent_teams.mentions.wake`: `parse` reads
 what a member said, `next_due` says a schedule's next occurrence, and
 `fire` says what a wake-up that is due does.

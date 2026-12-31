@@ -132,10 +132,16 @@ summarised passes the bound (`SHARED_CONTEXT_TOKENS`), and every member
 reads the same one: one version of the past, paid for once. The last
 `SHARED_RECENT_MESSAGES` messages are never folded into it.
 
-**One turn at a time.** The agents a message names run in the order
-named, each after the answer before it was written. A message that names
-nobody is answered by the session's first member, the agent it was created
-with. When that agent is not running, the person is told to name one.
+**One turn at a time.** The session has one place, held by the turn that
+runs. The agents a message names run in the order named, each after the
+answer before it was written. Every other turn takes its place in the
+same order: another person's message, a wake-up's turn and a ready item's
+turn that come while a turn runs wait in line, and start when the turn
+before them ended (answered, refused, or past its time). No turn runs
+beside another. A turn in line is read `delivered` by its sender, and its
+time runs from the moment it starts. A message that names nobody is
+answered by the session's first member, the agent it was created with.
+When that agent is not running, the person is told to name one.
 
 **Members.** Only agents run as the account the session is run as, and
 the invited native agents of people who write in it (`shared.may_join`).

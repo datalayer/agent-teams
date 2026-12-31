@@ -532,9 +532,11 @@ def to_fold(tail: Sequence[Turn]) -> List[Turn]:
     return list(tail[: max(0, len(tail) - SHARED_RECENT_MESSAGES)])
 
 
-#: ``(the summary so far, the turns to take in) -> the new summary's text``:
-#: given by the server, which pays for it once.
-Summarise = Callable[[Optional[Summary], Sequence[Turn]], Awaitable[str]]
+#: ``(the session, the summary so far, the turns to take in) -> the new
+#: summary's text``: given by the server, which pays for it once, on the
+#: account the session is run as. It is told the session's address: a
+#: summary is written beside the call that made it due, and for no caller.
+Summarise = Callable[[str, Optional[Summary], Sequence[Turn]], Awaitable[str]]
 
 
 class History(Protocol):
@@ -570,7 +572,7 @@ async def fold(history: History, address: str, summarise: Summarise) -> Optional
     address : str
         The session.
     summarise : Summarise
-        What writes a summary's text.
+        What writes a summary's text, told the session it is for.
 
     Returns
     -------
@@ -587,7 +589,7 @@ async def fold(history: History, address: str, summarise: Summarise) -> Optional
     taken = to_fold(tail)
     if not taken:
         return None
-    text = (await summarise(held, taken)).strip()[:SUMMARY_CHARS]
+    text = (await summarise(address, held, taken)).strip()[:SUMMARY_CHARS]
     if not text:
         return None
     written = Summary(upto=taken[-1].seq, text=text, tokens=approx_tokens(text))

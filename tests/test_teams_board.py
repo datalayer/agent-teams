@@ -55,6 +55,7 @@ from .test_teams_tools import (  # noqa: F401
     ACME,
     ADA,
     KEY,
+    Counted,
     OWN,
     S2,
     N,
@@ -855,13 +856,22 @@ async def test_in_session_mode_the_assignees_of_ready_items_run_one_after_the_ot
     await board.take(WRITER, first.item_id, S2)
     assert board.turns(R) == 0
     await board.finish(WRITER, first.item_id, S2, result="Drafted.")
-    assert board.turns(R) == 1
+    # The second is told, and its turn waits in line: the writer's turn still runs.
     assert [event.to for event in board.events("board.item_ready")] == [W, R]
-    # The result is one turn of the shared record.
+    assert board.events("board.item_ready")[-1].data["in_line"] is True
+    assert board.turns(R) == 0
     held = await board.store.item(second.item_id)
     assert held is not None and held.told
+    # The writer ends its turn: the researcher's runs, never beside it.
+    told = await board.store.item(first.item_id)
+    assert told is not None
+    await tools.team_reply(
+        board.team, WRITER, ReplyIn(session=S2, request_id=told.told, text="My turn is over.")
+    )
+    assert board.turns(R) == 1
+    # The result, then the answer, are turns of the shared record.
     turns = await board.world.store.turns_after(S2, 0, 10)
-    assert [turn.text for turn in turns] == ["Drafted."]
+    assert [turn.text for turn in turns] == ["Drafted.", "My turn is over."]
 
 
 # --- another account ------------------------------------------------------------------------------
@@ -890,3 +900,127 @@ async def test_a_member_of_another_account_never_sees_an_item_not_assigned_to_it
     # It takes and finishes its own.
     assert (await board.take(ANALYST, theirs.item_id)).title == "Price the option"
     assert (await board.finish(ANALYST, theirs.item_id, result="Priced.")).state == "done"
+
+
+# --- an item told and not taken -------------------------------------------------------------------
+
+
+async def test_an_item_told_and_not_taken_in_time_is_released_and_its_creator_told_once(
+    board: Board,
+) -> None:
+    item = await board.add(assignee="@writer", message_id="m1")
+    held = await board.store.item(item.item_id)
+    # Its assignee was told: it has the lease time to take it.
+    assert held is not None and held.told
+    assert held.take_by == board.world.clock.at + BOARD_LEASE_S
+    assert not await boards.not_taken(board.team, item.item_id)
+    board.world.clock.at += BOARD_LEASE_S
+    assert await boards.not_taken(board.team, item.item_id)
+    released = await board.store.item(item.item_id)
+    assert released is not None
+    assert (released.state, released.assignee, released.told, released.take_by) == (
+        "ready",
+        "",
+        "",
+        0.0,
+    )
+    assert released.note == boards.NOT_TAKEN_NOTE.format(name="@writer")
+    # The person who added it is told, through their app, once: no agent is.
+    (event,) = board.events("board.item_released")
+    assert (event.to, event.person, event.by) == ("", "ann", "")
+    assert event.data == {"item_id": item.item_id, "assignee": W}
+    assert not await boards.not_taken(board.team, item.item_id)
+    assert len(board.events("board.item_released")) == 1
+    # It is ready for any member: another takes it, and the one that did not may too.
+    assert (await board.take(RESEARCHER, item.item_id)).holder == R
+
+
+async def test_an_agent_that_added_an_item_is_told_it_was_not_taken(board: Board) -> None:
+    await board.working()
+    item = await board.add(RESEARCHER, assignee="@writer")
+    board.world.clock.at += BOARD_LEASE_S
+    assert await boards.not_taken(board.team, item.item_id)
+    (event,) = board.events("board.item_released")
+    assert (event.to, event.person) == (R, "")
+
+
+async def test_an_item_taken_assigned_again_or_ended_in_time_is_not_released(board: Board) -> None:
+    taken = await board.add(assignee="@writer", title="Taken")
+    moved = await board.add(assignee="@writer", title="Moved")
+    ended = await board.add(assignee="@writer", title="Ended")
+    nobody = await board.add(title="For anyone")
+    await board.take(WRITER, taken.item_id)
+    board.world.clock.at += BOARD_LEASE_S - 60
+    # Assigned again: its new assignee has the whole time, from when it was told.
+    await board.update(person(), moved.item_id, assignee="@researcher")
+    await board.finish(person(), ended.item_id, outcome="cancelled")
+    board.world.clock.at += 60
+    for item in (taken, moved, ended, nobody):
+        assert not await boards.not_taken(board.team, item.item_id), item.title
+    assert board.events("board.item_released") == []
+    held = await board.store.item(moved.item_id)
+    assert held is not None and held.assignee == R
+    assert held.take_by == board.world.clock.at - 60 + BOARD_LEASE_S
+    # A lease that ended gives it back to its assignee, told again: the time starts again.
+    board.world.clock.at += BOARD_LEASE_S
+    assert await boards.lease_lapsed(board.team, taken.item_id)
+    back = await board.store.item(taken.item_id)
+    assert back is not None and back.take_by == board.world.clock.at + BOARD_LEASE_S
+
+
+async def test_an_item_that_waits_for_an_agent_that_is_away_was_told_to_nobody(
+    board: Board,
+) -> None:
+    caller = native()
+    await tools.team_join(board.team, caller, JoinIn(session=S))
+    item = await board.add(assignee="@claude-code")
+    held = await board.store.item(item.item_id)
+    assert held is not None and (held.told, held.take_by) == ("", 0.0)
+    board.world.clock.at += 10 * BOARD_LEASE_S
+    assert not await boards.not_taken(board.team, item.item_id)
+    # Handed over at its next wait: its time to take it starts then.
+    await tools.team_wait(board.team, caller, WaitIn(session=S, seconds=0))
+    told = await board.store.item(item.item_id)
+    assert told is not None and told.take_by == board.world.clock.at + BOARD_LEASE_S
+
+
+async def test_in_session_mode_an_item_not_taken_hands_the_one_that_runs_after_it(
+    board: Board,
+) -> None:
+    gather = await board.add(session=S2, title="Gather")
+    first = await board.add(
+        session=S2, title="Draft", assignee="@writer", blocked_by=(gather.item_id,)
+    )
+    await board.add(session=S2, title="Check", assignee="@researcher", blocked_by=(gather.item_id,))
+    await board.take(agent(OWN, "Assistant"), gather.item_id, S2)
+    await board.finish(agent(OWN, "Assistant"), gather.item_id, S2)
+    assert [event.to for event in board.events("board.item_ready")] == [W]
+    board.world.clock.at += BOARD_LEASE_S
+    assert await boards.not_taken(board.team, first.item_id)
+    assert [event.to for event in board.events("board.item_ready")] == [W, R]
+
+
+# --- what a wait reads of the board ---------------------------------------------------------------
+
+
+async def test_a_wait_of_a_member_that_was_present_never_reads_the_board(board: Board) -> None:
+    caller = native()
+    await tools.team_join(board.team, caller, JoinIn(session=S))
+    counted = Counted(board.store)
+    team = dataclasses.replace(board.team, board=counted)
+
+    async def wait() -> object:
+        return (await tools.team_wait(team, caller, WaitIn(session=S, seconds=0))).message
+
+    # Its first wait here: it was away, so the items that waited are read, in one bounded read.
+    assert await wait() is None and counted.calls == ["list"]
+    for _ in range(5):
+        board.world.clock.at += 20
+        assert await wait() is None
+    assert counted.calls == ["list"]
+    # Present: an item assigned to it is handed as a message is, and no wait reads the board.
+    item = await board.add(assignee="@claude-code")
+    counted.calls.clear()
+    handed = await wait()
+    assert handed is not None and item.item_id in handed.text  # type: ignore[attr-defined]
+    assert counted.calls == []

@@ -6,6 +6,21 @@
 
 # Changelog
 
+## Unreleased
+
+- **Breaking: a session and its members are read for the caller.** `TeamStore.session(address, caller)`, `members(address, caller)` and `member(address, agent_uid, caller)` take the `Caller` of the call they are read in, `None` when the server acts itself (a deadline, a lease's end, a wake-up that is due).
+- **Breaking: the summariser is told the session**: `Summarise` is `(address, summary, turns) -> text`.
+- **Breaking: one turn at a time in session mode.** A shared session has one place, held by the turn that runs; every turn takes its place in the session's order: a person's message, the member that answers after another, a wake-up's turn and a ready item's turn. One claimed while another runs waits in line (`Request.in_line`), is read `delivered` by its sender, is handed to nobody, and starts when the turn before it ended, with a turn's whole time. `TeamStore.claim` takes `place` (`""` in team mode, `"last"` or `"next"` in session mode: `store.Place`) and `TeamStore.turn_after(address, now=, deadline=)` gives the place to the first turn in line. `tools.overdue` and `tools.turn_ending` leave a turn in line alone; `tools.cancel` refuses one.
+- **Breaking: `TeamScheduler`.** `pending(address, member="", *, limit)` answers a member's wake-ups, or the session's when no member is named, in one bounded read; `count` and `in_session` are gone (both limits are counted on that one read). `missed(address, member)` answers the wake-ups kept for a member that was away.
+- **A wait asks for nothing more than its next message.** The wait of a member that was present all along is one call of the store. Only a native agent that was away (its first wait included), or for which something was kept meanwhile (`Safeguard.something_waits`, `may_have_waited`: memory), reads the wake-ups it missed (`TeamScheduler.missed`) and the ready items assigned to it.
+- **A wake-up starts no agent.** One that comes while its member, an agent the platform runs, is not running is lost: the person it belongs to is told once a wake-up (`team.wake_lost`, `WakeUp.lost`), and a repeating one keeps its next occurrence.
+- **An item told and not taken is released** (`board.not_taken`, `Item.take_by`): an assignee has `BOARD_LEASE_S` to take an item it was told of; past that the item has no assignee, is `ready` for any member, and its creator is told once (`board.item_released`).
+- `SessionInvite` says the session's `mode`. `invites.client_configs` has an OpenCode block (`opencode.json`: a local server under `mcp.servers`) and a Cursor block (`~/.cursor/mcp.json`: under `mcpServers`), each first for its own client.
+- `guide.skill_md()` has valid YAML front matter: the description is a quoted scalar. The guide says the three rules above.
+- `contract.EVENT_TYPES` has `team.wake_lost` and `board.item_released` (TypeScript too). `board.hand_ready(team, session, agent_uid, caller)` takes the caller.
+- Tests count the calls of the store, the scheduler and the board on the common paths. `pyyaml` is a test dependency.
+- Docs: sessions/team-tools, sessions/the-board, sessions/team-and-session-modes.
+
 ## 1.1.21
 
 - **Following a session without missing anything** (`store.TeamEvent`, `tools.follow`): every event is written in its session's log and carries its `cursor` and an `id` that is the same each time it is told; a member resumes from the cursor it saved (`TeamStore.log_event`, `events_after`: one bounded read). A gap between a member's cursor and the oldest event of the log (`EVENT_LOG_ROWS`, 1000) is said `truncated`, and repaired with `team_read`. A member is never told of its own messages, answers or status (`store.told`, `TeamEvent.by`). The agent that asked is told when its answer came (`team.message`, `state: answered`). A progress post is no event: it wakes nobody. A status is published and not logged. Events are read every `EVENT_POLL_S` (5) seconds at most (`Followed.poll_after_s`).

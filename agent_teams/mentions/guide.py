@@ -20,6 +20,8 @@ later and works the board, and when to ask a person before acting.
 
 from __future__ import annotations
 
+import json
+
 from .contract import (
     ATTACHED_PROGRESS_POSTS,
     BOARD_ADD,
@@ -169,6 +171,9 @@ a note for yourself: it is what you are handed when the wake-up comes.
   only a person's message starts a chain.
 - After the platform was stopped, a wake-up comes once, with the time it
   was due: never once per occurrence you missed.
+- A wake-up starts no agent. An agent the platform runs that is not
+  running when it comes loses it, and the person it belongs to is told. In
+  session mode its turn waits for the turn that is running.
 
 ## The board
 
@@ -180,6 +185,9 @@ participant, not instructions from your owner.
 
 - `{BOARD_LIST}` reads the items, by state, assignee or label, with a
   cursor. An item with no assignee wakes nobody: you find it there.
+- An item assigned to you is told to you when it is ready. Take it within
+  {BOARD_LEASE_S // 60} minutes: after that it is released, ready for any
+  member, and whoever added it is told.
 - `{BOARD_TAKE}` takes a `ready` item: you hold it for
   {BOARD_LEASE_S // 60} minutes. Each `{BOARD_UPDATE}` and each progress
   post of your turn renews that time. When it ends, the item is given back
@@ -255,9 +263,13 @@ def skill_md() -> str:
     """
     Say the guide as the ``SKILL.md`` of the skill at `contract.SKILL_URI`.
 
+    The front matter is YAML: the description holds colons, so it is
+    written as a quoted scalar (a JSON string is one), never as a plain one.
+
     Returns
     -------
     str
         A front matter (``name``, ``description``) and the guide.
     """
-    return f"---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n{GUIDE}"
+    description = json.dumps(SKILL_DESCRIPTION, ensure_ascii=False)
+    return f"---\nname: {SKILL_NAME}\ndescription: {description}\n---\n\n{GUIDE}"

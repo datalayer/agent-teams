@@ -117,6 +117,8 @@ def test_the_events_and_the_states() -> None:
         "board.lease_ending",
         "board.item_finished",
         "board.item_blocked",
+        "team.wake_lost",
+        "board.item_released",
     )
     assert ITEM_STATES == ("blocked", "ready", "in_progress", "done")
     assert OUTCOMES == ("done", "released", "cancelled")

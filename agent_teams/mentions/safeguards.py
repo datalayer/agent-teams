@@ -29,6 +29,14 @@ socket as the wait. Its join and its token's life say nothing of it. An
 agent not present is away: it is listed so, and a mention of it is refused
 at once (`not_attached`), never held.
 
+**What waited.** A wake-up or a ready item that comes for an agent that is
+away is kept for its next wait. So that a wait asks for it only when there
+may be some, the safeguard remembers that something was kept
+(`something_waits`), and a wait reads what was kept only then, or when the
+agent was away before it (`may_have_waited`): its first wait in this
+process included, so nothing kept before a restart is lost. The wait of an
+agent that was present all along reads nothing more than its next message.
+
 **Cost.** Nothing is read but the object: `check` is a few comparisons, `admit` those and
 one append to a deque of `ATTACHED_POSTS_PER_HOUR` times at most; `present`
 compares one time with the clock. No timer, no task and no store. Every
@@ -138,7 +146,7 @@ class Safeguard:
     or the session ends).
     """
 
-    __slots__ = ("answered", "closed_at", "mention", "posts", "progress", "waits")
+    __slots__ = ("answered", "closed_at", "mention", "posts", "progress", "waited", "waits")
 
     def __init__(self) -> None:
         #: The waits it holds open now.
@@ -154,6 +162,8 @@ class Safeguard:
         self.progress = 0
         #: When it posted, oldest first: the last `ATTACHED_POSTS_PER_HOUR` at most.
         self.posts: deque[float] = deque(maxlen=ATTACHED_POSTS_PER_HOUR)
+        #: Whether something was kept for it while it was away, to hand over at its next wait.
+        self.waited = False
 
     # --- presence --------------------------------------------------------------------------
 
@@ -193,6 +203,34 @@ class Safeguard:
             False for an agent that is away.
         """
         return self.waits > 0 or bool(self.mention) or now - self.closed_at < ATTACHED_PRESENT_S
+
+    # --- what waited while it was away -----------------------------------------------------
+
+    def something_waits(self) -> None:
+        """Something was kept for the agent while it was away: its next wait hands it over."""
+        self.waited = True
+
+    def may_have_waited(self, now: float) -> bool:
+        """
+        Whether something may wait for the agent, asked as it opens a wait.
+
+        Something is kept only for an agent that is away, so nothing waits
+        for one that was present all along: its wait reads nothing more.
+        Read from memory; asking it forgets what was kept.
+
+        Parameters
+        ----------
+        now : float
+            The time, in seconds, before the wait is counted open.
+
+        Returns
+        -------
+        bool
+            True when something was kept for it, or when it was away (its
+            first wait here included).
+        """
+        waited, self.waited = self.waited, False
+        return waited or not self.present(now)
 
     # --- posts -----------------------------------------------------------------------------
 

@@ -115,6 +115,8 @@ all = [
 ]
 test = [
   "pytest>=7.0",
+  # The skill's front matter is read back as YAML (`tests/test_teams_guide.py`).
+  "pyyaml>=6",
   "pytest-asyncio>=0.21",
   "httpx>=0.24",
   # starlette''s TestClient (imported through fastapi.testclient in

@@ -7,7 +7,8 @@
 Each "never" has its test: a wake-up never fires once per missed
 occurrence, never asks another agent, never outlives the person it runs
 for, never runs more often than the bound, and never wakes a native agent
-that is away.
+that is away, never runs beside a running turn of a shared session, and
+never starts an agent that is not running.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ import pytest
 from agent_teams.mentions import chain as chains
 from agent_teams.mentions import tools, wake
 from agent_teams.mentions.contract import (
+    ATTACHED_PRESENT_S,
+    MENTION_DEADLINE_S,
     TEAM_WAKE,
     WAKE_EVERY_S,
     WAKE_PENDING,
@@ -28,6 +31,7 @@ from agent_teams.mentions.contract import (
     WAKE_SESSION_PENDING,
     tool_named,
 )
+from agent_teams.mentions.store import told
 from agent_teams.mentions.tools import (
     AskIn,
     JoinIn,
@@ -41,6 +45,7 @@ from agent_teams.mentions.wake import MemoryScheduler, Schedule, WakeUp
 
 from .test_teams_tools import (  # noqa: F401
     KEY,
+    Counted,
     OWN,
     S2,
     N,
@@ -267,11 +272,19 @@ async def test_what_is_due_is_read_bounded_soonest_first() -> None:
     await scheduler.set(due[1].model_copy(update={"due": NOW + 1000}))
     assert [held.id for held in await scheduler.due_before(NOW + 100, 3)] == ["w02", "w03", "w04"]
     assert await scheduler.due_before(NOW - 1, 5) == []
-    assert await scheduler.count(S) == 29
-    assert len(await scheduler.pending(S, "M0")) == 9
-    assert len(await scheduler.in_session(S, 20)) == 20
+    # One read answers a member's wake-ups, or the session's when no member is named.
+    assert len(await scheduler.pending(S, limit=100)) == 29
+    assert len(await scheduler.pending(S, "M0", limit=100)) == 9
+    assert [held.id for held in await scheduler.pending(S, "M0", limit=2)] == ["w03", "w06"]
+    assert [held.id for held in await scheduler.pending(S, limit=20)] == [
+        f"w{n:02d}" for n in range(2, 22)
+    ]
+    # Only what was kept for a member that was away is read at its wait.
+    assert await scheduler.missed(S, "M0") == []
+    await scheduler.set(due[2].model_copy(update={"missed": NOW}))
+    assert [held.id for held in await scheduler.missed(S, "M2")] == ["w02"]
     assert await scheduler.end_all(S, person="bob") == 0
-    assert await scheduler.end_all(S) == 29 and await scheduler.count(S) == 0
+    assert await scheduler.end_all(S) == 29 and await scheduler.pending(S, limit=100) == []
 
 
 # --- team_wake ------------------------------------------------------------------------------------
@@ -316,7 +329,7 @@ async def test_an_agent_sets_a_wake_up_only_in_a_turn_a_person_started(wired: Wi
     said = WakeIn(session=S, action="set", when="in 20m", note="Check.")
     why = await refused(tools.team_wake(wired.team, agent(R), said))
     assert (why.why, why.sentence) == ("no_person", tools.WAKE_NEEDS_A_PERSON)
-    assert await wired.scheduler.count(S) == 0
+    assert await wired.scheduler.pending(S, limit=WAKE_SESSION_PENDING) == []
 
 
 async def test_what_cannot_be_set_is_refused_before_anything_is_kept(wired: Wired) -> None:
@@ -339,7 +352,7 @@ async def test_what_cannot_be_set_is_refused_before_anything_is_kept(wired: Wire
     ):
         refusal = await refused(tools.team_wake(wired.team, caller, WakeIn(session=S)))
         assert refusal.why == why, caller
-    assert await wired.scheduler.count(S) == 0
+    assert await wired.scheduler.pending(S, limit=WAKE_SESSION_PENDING) == []
     bare = dataclasses.replace(wired.team, scheduler=None)
     assert (await refused(tools.team_wake(bare, agent(R), WakeIn(session=S)))).why == "no_scheduler"
 
@@ -414,9 +427,11 @@ async def test_team_stop_ends_the_wake_ups_only_when_asked(wired: Wired) -> None
     await wired.working()
     await wired.set()
     kept = await tools.team_stop(wired.team, person("bob"), StopIn(session=S))
-    assert (kept.stopped, kept.wake_ups) == (1, 0) and await wired.scheduler.count(S) == 1
+    assert (kept.stopped, kept.wake_ups) == (1, 0)
+    assert len(await wired.scheduler.pending(S, limit=WAKE_SESSION_PENDING)) == 1
     out = await tools.team_stop(wired.team, person("bob"), StopIn(session=S, wake_ups=True))
-    assert out.wake_ups == 1 and await wired.scheduler.count(S) == 0
+    assert out.wake_ups == 1
+    assert await wired.scheduler.pending(S, limit=WAKE_SESSION_PENDING) == []
     # An agent stops nothing.
     why = await refused(tools.team_stop(wired.team, agent(R), StopIn(session=S, wake_ups=True)))
     assert why.why == "not_a_person"
@@ -624,3 +639,212 @@ async def test_in_session_mode_the_note_is_written_in_the_record(wired: Wired) -
         )
     )
     assert why.sentence == chains.NO_AGENT_TO_AGENT
+
+
+# --- what a wait and a limit read -----------------------------------------------------------------
+
+
+async def test_a_wait_of_a_member_that_was_present_asks_the_scheduler_nothing(wired: Wired) -> None:
+    caller = native(invite=invite(expires="2033-01-01T00:00:00Z"))
+    await tools.team_join(wired.team, caller, JoinIn(session=S))
+    scheduler = Counted(wired.scheduler)
+    store = Counted(wired.world.store)
+    team = dataclasses.replace(wired.team, scheduler=scheduler, store=store)
+
+    async def wait() -> object:
+        return (await tools.team_wait(team, caller, WaitIn(session=S, seconds=0))).message
+
+    # Its first wait here: it was away, so what it missed is read, in one keyed read.
+    assert await wait() is None
+    assert scheduler.calls == ["missed"]
+    # Present from then on: each wait is one call of the store, and none of the scheduler.
+    for _ in range(5):
+        wired.world.clock.at += 20
+        assert await wait() is None
+    assert scheduler.calls == ["missed"] and store.calls == ["wait_for"] * 6
+    # Away again (its last wait closed a minute ago): its next wait reads once more.
+    wired.world.clock.at += ATTACHED_PRESENT_S
+    assert await wait() is None
+    assert scheduler.calls == ["missed", "missed"]
+    # A wake-up kept while it was away is handed over at that one read, and never listed whole.
+    await tools.team_wake(
+        team,
+        person(),
+        WakeIn(session=S, action="set", when="in 20m", note="Pull.", member="@claude-code"),
+    )
+    wired.world.clock.at += 1200
+    scheduler.calls.clear()
+    assert await tools.wakes_due(team) == 0
+    assert scheduler.calls == ["due_before", "set"]
+    handed = await wait()
+    assert handed is not None and scheduler.calls == ["due_before", "set", "missed", "end"]
+    assert "pending" not in scheduler.calls
+
+
+async def test_a_wake_up_kept_while_its_agent_seemed_present_is_read_at_its_next_wait(
+    wired: Wired,
+) -> None:
+    caller = native(invite=invite(expires="2033-01-01T00:00:00Z"))
+    await tools.team_join(wired.team, caller, JoinIn(session=S))
+    await tools.team_wait(wired.team, caller, WaitIn(session=S, seconds=0))
+    out = await tools.team_wake(
+        wired.team,
+        person(),
+        WakeIn(session=S, action="set", when="in 20m", note="Pull.", member="@claude-code"),
+    )
+    wired.world.clock.at += 1200
+    assert await tools.wakes_due(wired.team) == 0
+    # It waits again before a minute passed since the wake-up was kept: what was kept
+    # is remembered, so its wait reads it whatever its presence says by then.
+    guard = wired.world.presence.guard(S, N)
+    guard.wait_opened()
+    guard.wait_closed(wired.world.clock.at)
+    assert guard.present(wired.world.clock.at)
+    handed = (await tools.team_wait(wired.team, caller, WaitIn(session=S, seconds=0))).message
+    assert handed is not None and handed.text.endswith("Pull.")
+    assert await wired.scheduler.get(out.wake_ups[0].wake_id) is None
+
+
+async def test_the_two_limits_and_a_session_s_list_are_one_bounded_read_each(wired: Wired) -> None:
+    await wired.working()
+    await wired.working("@writer", "m2")
+    scheduler = Counted(wired.scheduler)
+    team = dataclasses.replace(wired.team, scheduler=scheduler)
+    for caller in (agent(R), agent(W, "Writer")):
+        await tools.team_wake(
+            team, caller, WakeIn(session=S, action="set", when="in 20m", note="Check.")
+        )
+    # A set: one read of the session's wake-ups for both limits, one write, one read to answer.
+    assert scheduler.calls == ["pending", "set", "pending"] * 2
+    scheduler.calls.clear()
+    # A person who names no member lists the session's, every member's: what its card shows.
+    listed = await tools.team_wake(team, person("bob"), WakeIn(session=S))
+    assert sorted(line.member for line in listed.wake_ups) == sorted([R, W])
+    mine = await tools.team_wake(team, person("bob"), WakeIn(session=S, member="@writer"))
+    assert [line.member for line in mine.wake_ups] == [W]
+    assert scheduler.calls == ["pending", "pending"]
+
+
+# --- session mode: its turn takes its place -------------------------------------------------------
+
+
+async def test_in_session_mode_a_wake_up_s_turn_never_runs_beside_a_running_turn(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    request_id = await wired.working("@writer", "m1", S2)
+    await tools.team_wake(
+        wired.team,
+        agent(W, "Writer"),
+        WakeIn(session=S2, action="set", when="in 20m", note="Review the draft."),
+    )
+    await _answer(wired, request_id, W, S2)
+    # The researcher's turn runs when the wake-up comes.
+    world.clock.at += 1100
+    running = await wired.working("@researcher", "m2", S2)
+    world.clock.at += 100
+    assert await tools.wakes_due(wired.team) == 1
+    # The writer is told, and its turn waits in line: nothing started beside the researcher's.
+    assert [uid for _, uid in world.deliverer.delivered] == [W, R]
+    event = world.deliverer.events[-1]
+    assert (event.type, event.to, event.data["in_line"]) == ("team.wake", W, True)
+    turn = await world.store.request(event.data["request_id"])
+    assert turn is not None and turn.in_line and turn.sender.startswith("wake:")
+    # A person's message that comes meanwhile waits behind it: one order for every turn.
+    said = await tools.person_said(wired.team, person("bob"), S2, "@assistant and you", "m3")
+    assert [request.state for request in said.requests] == ["delivered"]
+    # The researcher answers: the wake-up's turn runs, with a turn's whole time.
+    world.clock.at += 200
+    await _answer(wired, running, R, S2)
+    assert [uid for _, uid in world.deliverer.delivered] == [W, R, W]
+    started = await world.store.request(turn.id)
+    assert started is not None and not started.in_line
+    assert started.deadline == world.clock.at + MENTION_DEADLINE_S
+    # Then the message that came after it.
+    await _answer(wired, turn.id, W, S2)
+    assert [uid for _, uid in world.deliverer.delivered] == [W, R, W, OWN]
+
+
+async def test_in_session_mode_a_wake_up_s_turn_runs_at_once_when_no_turn_does(
+    wired: Wired,
+) -> None:
+    request_id = await wired.working("@writer", "m1", S2)
+    await tools.team_wake(
+        wired.team,
+        agent(W, "Writer"),
+        WakeIn(session=S2, action="set", when="in 20m", note="Review the draft."),
+    )
+    await _answer(wired, request_id, W, S2)
+    wired.world.clock.at += 1200
+    assert await tools.wakes_due(wired.team) == 1
+    event = wired.world.deliverer.events[-1]
+    assert event.type == "team.wake" and "in_line" not in event.data
+    assert [uid for _, uid in wired.world.deliverer.delivered] == [W, W]
+
+
+# --- a wake-up starts no agent --------------------------------------------------------------------
+
+
+async def _stopped(wired: Wired, uid: str = R, running: bool = False) -> None:
+    held = await wired.world.store.member(S, uid, None)
+    assert held is not None
+    wired.world.store.add_member(S, held.model_copy(update={"running": running}))
+
+
+async def test_a_wake_up_of_an_agent_that_is_not_running_is_lost_and_its_person_told_once(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    await wired.working()
+    once = await wired.set("in 20m")
+    await wired.set("every 10m")
+    (every,) = [held.id for held in await wired.scheduler.pending(S, R, limit=5) if held.id != once]
+    await _answer(wired, world.deliverer.delivered[-1][0])
+    await _stopped(wired)
+    started = len(world.deliverer.delivered)
+    # Two hours with the agent not running: nothing starts it.
+    for _ in range(12):
+        world.clock.at += 600
+        assert await tools.wakes_due(wired.team) == 0
+    assert len(world.deliverer.delivered) == started and world.deliverer.refusals == []
+    assert [e for e in world.deliverer.events if e.type == "team.wake"] == []
+    # The person each belongs to is told once a wake-up, never once per occurrence lost.
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert sorted(e.data["wake_id"] for e in lost) == sorted([once, every])
+    assert all((e.person, e.to, e.data["member"]) == ("ann", "", R) for e in lost)
+    assert not told(lost[0], R)
+    # The one that came once is ended; the repeating one keeps its next occurrence.
+    assert await wired.scheduler.get(once) is None
+    kept = await wired.scheduler.get(every)
+    assert kept is not None and kept.due == world.clock.at + 600 and kept.lost == NOW + 600
+    # Running again, it is woken at its next occurrence, and a later loss is told again.
+    await _stopped(wired, running=True)
+    world.clock.at += 600
+    assert await tools.wakes_due(wired.team) == 1
+    woken = await wired.scheduler.get(every)
+    assert woken is not None and woken.lost == 0.0
+
+
+async def test_a_wake_up_s_turn_whose_agent_stopped_while_it_waited_in_line_is_lost(
+    wired: Wired,
+) -> None:
+    world = wired.world
+    request_id = await wired.working("@writer", "m1", S2)
+    out = await tools.team_wake(
+        wired.team,
+        agent(W, "Writer"),
+        WakeIn(session=S2, action="set", when="every 10m", note="Review the draft."),
+    )
+    await _answer(wired, request_id, W, S2)
+    world.clock.at += 500
+    running = await wired.working("@researcher", "m2", S2)
+    world.clock.at += 100
+    assert await tools.wakes_due(wired.team) == 1
+    held = await world.store.member(S2, W, None)
+    assert held is not None
+    world.store.add_member(S2, held.model_copy(update={"running": False}))
+    await _answer(wired, running, R, S2)
+    # Its turn came and its agent was not running: nothing starts it, its person is told.
+    assert [uid for _, uid in world.deliverer.delivered] == [W, R]
+    lost = [e for e in world.deliverer.events if e.type == "team.wake_lost"]
+    assert [(e.person, e.data["wake_id"]) for e in lost] == [("ann", out.wake_ups[0].wake_id)]
