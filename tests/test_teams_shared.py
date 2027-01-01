@@ -153,6 +153,29 @@ def test_an_invite_lets_a_native_agent_in() -> None:
     assert _admitted(_invite(session=S.lower())).allow
 
 
+def test_the_sponsor_s_own_sign_in_stands_for_the_approval_of_a_key() -> None:
+    waiting = _invite(approved=False)
+    assert _admitted(waiting, signed_in=True).allow
+    # Anybody else with that invite is refused until its key is approved.
+    assert _admitted(waiting).sentence == NOT_INVITED.format(client="claude-code")
+
+
+def test_a_sign_in_lets_in_by_that_very_invite_and_no_other() -> None:
+    other = "01JAAAAAAAAAAAAAAAAAAAAAAA:01JCCCCCCCCCCCCCCCCCCCCCCC"
+    for invite, asked in (
+        (None, {}),
+        (_invite(approved=False, session=other), {}),
+        (_invite(approved=False, sponsor={"uid": "bob", "name": "Bob"}), {}),
+        (_invite(approved=False, client="codex"), {}),
+        (_invite(approved=False, revoked=True), {}),
+        (_invite(approved=False, ended=True), {}),
+        (_invite(approved=False, expires="2026-01-01T00:00:00Z"), {}),
+        (_invite(approved=False), {"sponsor_writes": False}),
+    ):
+        decided = _admitted(invite, signed_in=True, **asked)
+        assert (decided.allow, decided.why) == (False, "not_invited")
+
+
 def test_a_sign_in_alone_never_lets_an_agent_in() -> None:
     decided = _admitted(None)
     assert (decided.allow, decided.why) == (False, "not_invited")

@@ -725,6 +725,33 @@ async def test_a_sign_in_alone_never_lets_a_native_agent_into_a_session(world: W
     assert await world.store.member(S, N, None) is None
 
 
+async def test_an_agent_its_sponsor_signed_in_joins_with_an_invite_no_key_is_approved_for(
+    world: World,
+) -> None:
+    waiting = invite(approved=False)
+    joined = await tools.team_join(
+        world.team, native(member=False, invite=waiting, signed_in=True), JoinIn(session=S)
+    )
+    assert (joined.agent_uid, joined.mention) == (N, "@claude-code")
+    assert await world.store.member(S, N, None) is not None
+    # Once in, its next calls are let through on the same sign-in and the same invite.
+    members = await tools.team_members(
+        world.team, native(invite=waiting, signed_in=True), MembersIn(session=S)
+    )
+    assert N in [member.agent_uid for member in members.members]
+
+
+async def test_an_invite_no_key_is_approved_for_refuses_whoever_did_not_sign_in(
+    world: World,
+) -> None:
+    """The default of `signed_in`: a caller the server says nothing of needs an approved key."""
+    caller = native(member=False, invite=invite(approved=False))
+    assert caller.signed_in is False
+    why = await refused(tools.team_join(world.team, caller, JoinIn(session=S)))
+    assert why.why == "not_invited"
+    assert await world.store.member(S, N, None) is None
+
+
 async def test_an_agent_the_platform_runs_never_joins_by_the_tool(world: World) -> None:
     for call in (
         tools.team_join(world.team, agent(R), JoinIn(session=S)),
@@ -1091,6 +1118,21 @@ async def test_a_call_refused_on_its_scope_its_caller_or_its_invite_reads_nothin
         tools.team_reply(team, agent(R), ReplyIn(session=S, request_id="r", text=" ")),
         tools.team_stop(team, agent(R), StopIn(session=S)),
         tools.team_join(team, native(invite=invite(revoked=True)), JoinIn(session=S)),
+        # A sign-in opens nothing a revoked, ended or somebody else's invite closed.
+        *(
+            tools.team_join(
+                team,
+                native(invite=invite(approved=False, **closed), signed_in=True),
+                JoinIn(session=S),
+            )
+            for closed in (
+                {"revoked": True},
+                {"ended": True},
+                {"expires": "2026-01-01T00:00:00Z"},
+                {"sponsor": {"uid": "bob", "name": "Bob"}},
+                {"client": "codex"},
+            )
+        ),
         tools.person_said(team, person(writes=False), S, "@writer go", "m1"),
     ):
         await refused(call)
