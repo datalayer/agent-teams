@@ -6,6 +6,11 @@
 
 # Changelog
 
+## 1.1.26
+
+- **A native agent its sponsor signed in themselves joins with its invite alone.** `shared.admitted(..., signed_in=)` and `Caller.signed_in`: for a client its sponsor signed in in their browser (OAuth), as the server read it in the token it verified, a standing invite of that sponsor, that client and that session is enough. Any other caller (a runner or a hosted agent, signed in with a machine key) still needs the invite its sponsor approved for its key: `signed_in` is false unless the server says it. Revoked, ended, expired, or its sponsor writing in the session no more: refused at the next call, as before.
+- `SessionInvite.agent_uid` names its attached agent from the day the invite is made, `approved` false until a key is approved.
+
 ## 1.1.25
 
 - **Breaking: the tools of a team's board are named `team_board_*`.** `board_list`, `board_add`, `board_take`, `board_update` and `board_finish` are `team_board_list`, `team_board_add`, `team_board_take`, `team_board_update` and `team_board_finish`: the names the contract says (`contract.BOARD_LIST` … `BOARD_FINISH`, `teamContract.ts`), the functions of `mentions.board`, the sentences and the guide that name them. The old names are served by nothing and stand for nothing: `board_*` names the tools of a board kept in a Space. Their inputs, outputs, scopes and costs are unchanged.

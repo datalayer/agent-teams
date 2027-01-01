@@ -171,6 +171,11 @@ class Caller(BaseModel):
     invite : SessionInvite or None
         The invite the server holds for a native agent, an assistant or a
         local agent in the session of this call; ``None`` for none.
+    signed_in : bool
+        Whether the sponsor signed the client in themselves, in their
+        browser, as the server read it in the token it verified. False for a
+        caller that signed in with a machine key: its invite must then be
+        approved for that key (`shared.admitted`).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -189,6 +194,7 @@ class Caller(BaseModel):
     writes: bool = False
     member: bool = False
     invite: Optional[SessionInvite] = None
+    signed_in: bool = False
 
     @property
     def key(self) -> str:

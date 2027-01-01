@@ -340,6 +340,7 @@ def admitted(
     client: str,
     now: float,
     sponsor_writes: bool,
+    signed_in: bool = False,
 ) -> Decision:
     """
     Decide whether a native agent, an assistant or a local agent is let into a session.
@@ -360,20 +361,27 @@ def admitted(
         The time, in seconds since the epoch.
     sponsor_writes : bool
         Whether the sponsor may write in the session now.
+    signed_in : bool
+        Whether the sponsor signed this client in themselves, in their
+        browser (OAuth), as the server read it in the token it verified:
+        never what the caller says. That sign-in is their approval. Any
+        other caller (a machine key's, the default) needs an invite its
+        sponsor approved for its key.
 
     Returns
     -------
     Decision
         Allowed for an invite of that session, that sponsor and that
-        client, approved, not revoked, not ended and not past its end,
-        while its sponsor writes in the session; a sentence otherwise.
+        client, approved unless ``signed_in``, not revoked, not ended and
+        not past its end, while its sponsor writes in the session; a
+        sentence otherwise.
     """
     if (
         invite is None
         or str(invite.get("session") or "").upper() != session.upper()
         or str((invite.get("sponsor") or {}).get("uid") or "") != sponsor_uid
         or invite.get("client") != client
-        or not invite.get("approved")
+        or not (signed_in or invite.get("approved"))
     ):
         return refused(NOT_INVITED.format(client=client or "<client>"), "not_invited")
     if invite.get("revoked") or invite.get("ended"):

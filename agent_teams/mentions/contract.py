@@ -673,7 +673,7 @@ class SessionInvite(TypedDict):
     mode: Mode
     sponsor: Sponsor
     client: Client
-    #: The attached agent it stands for, ``""`` until a machine is approved.
+    #: The attached agent it stands for, said from the day it is made.
     agent_uid: str
     #: Whether its sponsor approved a machine's key for it.
     approved: bool

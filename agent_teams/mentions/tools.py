@@ -1153,6 +1153,7 @@ def _let_in(team: Team, caller: Caller, address: str) -> None:
         client=caller.client or "",
         now=team.now(),
         sponsor_writes=caller.writes,
+        signed_in=caller.signed_in,
     )
     if not decided.allow:
         raise TeamRefused(decided.sentence, decided.why)
